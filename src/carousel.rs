@@ -61,11 +61,14 @@ pub struct Choice {
     /// A few small words under its name.
     pub note: String,
     pub picture: Option<PathBuf>,
-    /// If it is a theme, the screen turns to its colours, with a small terminal to show them.
+    /// If it is a theme, the screen turns to its colours.
     pub theme: Option<Theme>,
     /// Shown as a row of squares.
     pub colours: Vec<Color>,
 }
+
+/// Draws on top of the lit picture: given where it is, and which choice.
+type Over = dyn FnMut(&mut Pen, Area, usize);
 
 /// What to do after a key or a click.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -201,6 +204,7 @@ impl Carousel {
         &self.choices[self.shown[at as usize]]
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         painter: &mut Painter,
@@ -209,6 +213,7 @@ impl Carousel {
         room: (f32, f32),
         scale: f32,
         to: &mut Canvas,
+        over: &mut dyn FnMut(&mut Pen, Area, usize),
     ) {
         let theme = self
             .chosen()
@@ -266,8 +271,8 @@ impl Carousel {
                     );
                 }
             }
-            if let (true, Some(own)) = (live, choice.theme) {
-                pen.sample(*area, own, &choice.colours);
+            if live {
+                over(&mut pen, *area, self.shown[self.at]);
             }
         }
         self.words(&mut pen, room, cards.first().map(|(_, area)| *area));
@@ -361,40 +366,6 @@ impl Pen<'_, '_> {
         let spare = (wide - self.wide(words, size)) / 2.;
         self.words((x + spare).round(), y, high, words, size, ink);
     }
-
-    /// A small terminal in a theme's own colours.
-    fn sample(&mut self, card: Area, t: Theme, colours: &[Color]) {
-        let (wide, high) = (240f32.min(card.wide * 0.6), 85f32);
-        if card.high < high + 40. || wide < 180. {
-            return;
-        }
-        let a = Area::new(
-            card.right() - wide - 20.,
-            card.foot() - high - 20.,
-            wide,
-            high,
-        );
-        self.block(
-            Area::new(a.x - 1., a.y - 1., a.wide + 2., a.high + 2.),
-            t.accent,
-        );
-        self.block(a, t.window);
-        let colour = |n: usize| colours.get(n).copied().unwrap_or(t.text);
-        let left = a.x + 14.;
-        let mut y = a.y + 10.;
-        let lines: [&[(&str, Color)]; 3] = [
-            &[("~ ", t.accent), ("echo hello world", t.text)],
-            &[("hello ", colour(4)), ("world", colour(2))],
-            &[("~ ", t.accent), ("▏", t.text)],
-        ];
-        for line in lines {
-            let mut x = left;
-            for (words, ink) in line {
-                x += self.words(x, y, 21., words, Size::Small, *ink);
-            }
-            y += 21.6;
-        }
-    }
 }
 
 struct Client {
@@ -422,17 +393,21 @@ struct Client {
     pictures: Pictures,
     painter: Painter,
     theme: Theme,
+    over: Box<Over>,
 }
 
 /// Fill the screen with these, starting at `chosen`, until one is picked or it is closed.
 ///
 /// `kept` is a folder for small copies of the pictures, so that they show at once next time.
+/// `over` can draw anything on top of the lit picture, in the colours of `pen.theme`. It gets the
+/// picture's place, and which choice it is. For nothing, use `|_, _, _| {}`.
 pub fn carousel(
     theme: Theme,
     painter: Painter,
     choices: Vec<Choice>,
     chosen: usize,
     kept: Option<PathBuf>,
+    over: impl FnMut(&mut Pen, Area, usize) + 'static,
 ) -> Result<Option<usize>, Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Client>(&conn)?;
@@ -483,6 +458,7 @@ pub fn carousel(
         pictures: Pictures::new(kept)?,
         painter,
         theme,
+        over: Box::new(over),
     };
     loop {
         queue.dispatch_pending(&mut client)?;
@@ -574,6 +550,7 @@ impl Client {
             room,
             self.scale,
             &mut to,
+            &mut *self.over,
         );
         let surface = self.layer.wl_surface();
         if let Some((_, view)) = &self.exact {
@@ -923,6 +900,7 @@ mod tests {
                     height,
                 };
                 let room = (1280., 720.);
+                let mut drawn = None;
                 c.draw(
                     &mut painter,
                     &mut pictures,
@@ -930,7 +908,14 @@ mod tests {
                     room,
                     scale,
                     &mut to,
+                    &mut |pen, area, one| {
+                        pen.block(area, pen.theme.bad);
+                        drawn = Some((area, one));
+                    },
                 );
+                // Asked once, for the lit one, and never when there is none.
+                let lit = c.cards(room).first().map(|(_, area)| *area);
+                assert_eq!(drawn, lit.zip(c.chosen()));
                 assert!(bytes.chunks(4).all(|dot| dot[3] > 0));
             }
         }
