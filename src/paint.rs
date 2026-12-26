@@ -1,7 +1,7 @@
 //! Turns a grid of characters into pixels.
 use crate::panel::{
-    APART, ARROW, BANNER, Chart, DAY, DAYS, EDGE, GRID, GUTTER, HEAD, HIGH, Item, LARGE, METER,
-    Meter, Month, NAMES, NUMBER, Panel, SIDE, Size, TALL, TURN,
+    APART, ARROW, BANNER, CROSS, Chart, DAY, DAYS, EDGE, GRID, GUTTER, HEAD, HIGH, Item, LARGE,
+    METER, Meter, Month, NAMES, NUMBER, Panel, SIDE, Size, TALL, TURN, WORDS,
 };
 use cosmic_text::{
     Attrs, Buffer as Text, Color as Ink, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
@@ -93,7 +93,7 @@ impl Canvas<'_> {
 }
 
 /// A colour part of the way from one to another.
-fn mix(from: Color, to: Color, part: f32) -> [u8; 3] {
+pub(crate) fn mix(from: Color, to: Color, part: f32) -> [u8; 3] {
     let (from, to) = (rgb(from, from), rgb(to, to));
     std::array::from_fn(|i| {
         let (a, b) = (f32::from(from[i]), f32::from(to[i]));
@@ -359,8 +359,7 @@ impl Painter {
         let real = |n: f32| (n * s).round() as u32;
         let thin = real(1.).max(1);
         let left = panel.grid();
-        let [r, g, b] = mix(t.window, t.quiet, 0.6);
-        let faint = Color::Rgb(r, g, b);
+        let faint = faint(t);
         let mut middle = |words: &str,
                           size,
                           bold,
@@ -599,11 +598,18 @@ impl Painter {
                     continue;
                 }
                 Item::Fact(fact) => {
-                    let (y, x) = (y + 10., SIDE + 42.);
+                    let (y, x) = (y + 10., WORDS);
                     let at = (SIDE, y + (LARGE - 28.) / 2.);
                     self.picture(fact.icon, 28., t.text, scale, at, to);
                     let at = (x, y, LARGE);
-                    let large = self.words(&fact.large, Size::Large, t.text, scale, at, Some(to));
+                    // Long names give way, but leave room for what is beside them.
+                    let mut beside = 0f32;
+                    for (words, size) in [(&fact.name, Size::Normal), (&fact.note, Size::Small)] {
+                        beside = beside.max(self.words(words, size, t.text, scale, at, None));
+                    }
+                    let most = wide - SIDE - x - beside.min(wide / 3.) - 16.;
+                    let large = self.fit(&fact.large, Size::Large, scale, most);
+                    let large = self.words(&large, Size::Large, t.text, scale, at, Some(to));
                     let most = wide - SIDE - x - large - 16.;
                     for (words, size, ink, down) in [
                         (&fact.name, Size::Normal, t.text, 0.),
@@ -630,7 +636,8 @@ impl Painter {
             }
             let w = self.words(&row.note, Size::Small, t.quiet, scale, (0., 0., HIGH), None);
             let track = panel.tracks().find(|t| t.row == Some(row_number - 1));
-            let end = track.map_or(wide - SIDE - w, |t| t.x);
+            let cross = if row.erase { CROSS } else { 0. };
+            let end = track.map_or(wide - SIDE - cross - w, |t| t.x);
             let name = self.fit(&row.name, Size::Normal, scale, end - x - 12.);
             let at = (x, y, HIGH);
             self.words(&name, Size::Normal, t.text, scale, at, Some(to));
@@ -639,9 +646,15 @@ impl Painter {
                 Size::Small,
                 t.quiet,
                 scale,
-                (wide - SIDE - w, y, HIGH),
+                (wide - SIDE - cross - w, y, HIGH),
                 Some(to),
             );
+            if row.erase {
+                let ink = if on { t.text } else { t.quiet };
+                let w = self.words("×", Size::Normal, ink, scale, (0., 0., HIGH), None);
+                let at = (wide - SIDE - w, y, HIGH);
+                self.words("×", Size::Normal, ink, scale, at, Some(to));
+            }
         }
 
         let dim = panel
@@ -776,6 +789,33 @@ impl Painter {
     }
 }
 
+/// Fainter than `quiet`, but never too faint to read.
+fn faint(t: &Theme) -> Color {
+    let shades = (12..20).map(|n| mix(t.window, t.quiet, n as f32 / 20.));
+    let back = rgb(t.window, t.window);
+    shades
+        .map(|[r, g, b]| Color::Rgb(r, g, b))
+        .find(|c| contrast(rgb(*c, *c), back) >= 4.5)
+        .unwrap_or(t.quiet)
+}
+
+/// How far apart two colours are to the eye, from 1 to 21. Small words need 4.5.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let light = |c: [u8; 3]| {
+        let [r, g, b] = c.map(|n| {
+            let n = f32::from(n) / 255.;
+            if n <= 0.04045 {
+                n / 12.92
+            } else {
+                ((n + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,6 +849,16 @@ mod tests {
             "the line has no gaps"
         );
         assert!(!lit(10, 0) && !lit(10, 19), "and it stays thin");
+    }
+
+    #[test]
+    fn faint_words_can_be_read_in_every_theme() {
+        assert_eq!(contrast([0; 3], [255; 3]).round(), 21.);
+        for (name, t) in Theme::ALL {
+            let shade = |c| contrast(rgb(c, c), rgb(t.window, t.window));
+            assert!(shade(faint(&t)) >= 4.5, "{name}");
+            assert!(shade(faint(&t)) <= shade(t.quiet), "{name}");
+        }
     }
 
     #[test]
