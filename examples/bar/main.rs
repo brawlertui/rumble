@@ -460,12 +460,15 @@ fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
             &bytes,
         )?;
     }
-    for (name, panel) in [
-        ("power", power()),
-        ("sound", app.sound_panel()),
-        ("battery", app.battery_panel()),
+    // The last one is as it would be on a short screen, scrolled part of the way.
+    for (name, panel, short, from) in [
+        ("power", power(), 0., 0.),
+        ("sound", app.sound_panel(), 0., 0.),
+        ("battery", app.battery_panel(), 0., 0.),
+        ("battery-short", app.battery_panel(), 200., 90.),
     ] {
         let (width, height) = panel.size();
+        let height = height - short;
         let (width, height) = (
             (width * scale).round() as u32,
             (height * scale).round() as u32,
@@ -473,7 +476,7 @@ fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
         let mut bytes = vec![0; (width * height * 4) as usize];
         painter.panel(
             &panel,
-            panel.start,
+            (panel.start, from),
             &theme,
             scale,
             &mut Canvas {

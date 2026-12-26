@@ -170,11 +170,49 @@ impl Panel {
     }
 
     /// Which row is under this point.
+    ///
+    /// The point is a place in the whole panel, however much of it is on the screen.
     pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         if x < 0. || x >= self.width {
             return None;
         }
         self.rows().position(|(top, _)| y >= top && y < top + HIGH)
+    }
+
+    /// How far the middle can scroll, when only `high` of the panel fits on the screen.
+    pub(crate) fn spare(&self, high: f32) -> f32 {
+        (self.size().1 - high).max(0.)
+    }
+
+    /// The place in the whole panel that is `y` down the screen's part of it, when it has been
+    /// scrolled down by `from`. Nothing over the title and the keys, which never scroll.
+    pub(crate) fn inside(&self, y: f32, high: f32, from: f32) -> Option<f32> {
+        (y >= EDGE + HEAD && y < high - EDGE - FOOT).then_some(y + from)
+    }
+
+    /// Where to scroll to so that a row can be seen, moving no further than needed.
+    pub(crate) fn follow(&self, chosen: usize, high: f32, from: f32) -> f32 {
+        let spare = self.spare(high);
+        let Some((y, _)) = self.rows().nth(chosen) else {
+            return from.min(spare);
+        };
+        // The first and last rows bring what is beyond them too, which no key could reach.
+        let from = if chosen == 0 {
+            0.
+        } else if chosen + 1 == self.rows().count() {
+            spare
+        } else {
+            from
+        };
+        // A heading belongs with the row under it.
+        let above = self.places().take_while(|(top, _)| *top < y).last();
+        let top = match above {
+            Some((top, Item::Heading(_))) => top,
+            _ => y - GAP,
+        };
+        from.min(top - EDGE - HEAD)
+            .max(y + HIGH + GAP + FOOT + EDGE - high)
+            .clamp(0., spare)
     }
 
     pub(crate) fn tracks(&self) -> impl Iterator<Item = Track> {
@@ -327,6 +365,47 @@ mod tests {
         assert_eq!(p.row_at(20., tops[0] + 60.), None);
         assert_eq!(p.row_at(20., tops[1] + 5.), None);
         assert_eq!(p.row_at(20., tops[2] + 5.), Some(0));
+    }
+
+    #[test]
+    fn a_short_screen_scrolls_to_the_lit_row() {
+        let row = |name| Item::Row(Row::new(' ', name, 'x'));
+        let p = Panel {
+            items: vec![
+                Item::Info("Above".into(), String::new()),
+                row("One"),
+                row("Two"),
+                Item::Heading("More".into()),
+                row("Three"),
+                row("Four"),
+                Item::Info("Below".into(), String::new()),
+            ],
+            ..panel()
+        };
+        let full = p.size().1;
+        assert_eq!(p.spare(full), 0.);
+        assert_eq!(p.follow(3, full, 0.), 0., "it all fits");
+
+        let high = full - 100.;
+        let tops: Vec<_> = p.rows().map(|(y, _)| y).collect();
+        let mut from = 0.;
+        for chosen in [0, 1, 2, 3, 2, 1, 0, 3, 0] {
+            from = p.follow(chosen, high, from);
+            let top = tops[chosen] - from;
+            assert!(top >= EDGE + HEAD, "row {chosen} is under the title");
+            assert!(top + HIGH <= high - EDGE - FOOT, "row {chosen} is too low");
+            match chosen {
+                0 => assert_eq!(from, 0., "what is above can be seen"),
+                3 => assert_eq!(from, 100., "what is below can be seen"),
+                _ => {}
+            }
+        }
+
+        assert_eq!(p.inside(5., high, 100.), None, "the title");
+        assert_eq!(p.inside(high - 5., high, 100.), None, "the keys");
+        let y = tops[3] - 100. + 5.;
+        let there = p.inside(y, high, 100.).unwrap();
+        assert_eq!(p.row_at(20., there), Some(3));
     }
 
     #[test]

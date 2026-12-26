@@ -15,7 +15,7 @@ The one plan for Rumble. A box is ticked when the thing works, or the decision i
 - [x] Mouse and keyboard, including held-down keys
 - [ ] Sharp text and icons at any screen size
 - [x] Panels with three sizes of text, sliders and small charts
-- [ ] Panels that scroll when the screen is too short for them
+- [x] Panels that scroll when the screen is too short for them
 - [x] Backgrounds that can let a little of the desktop through, while words stay solid
 - [ ] Themes that change while it's running
 - [ ] Every part is checked against a saved picture of itself
