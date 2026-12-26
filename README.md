@@ -8,6 +8,7 @@ An interface toolkit for fast desktop apps, bars and pop-ups.
 - **Sharp at any size.** Text and icons stay crisp on every screen
 - **Mouse and keyboard.** Both work everywhere
 - **Bars and pop-ups first.** They work now, and app windows come later
+- **Pictures to choose from.** `carousel` fills the screen with them, for themes or wallpapers
 
 Rumble shares its controls with [Gristle](https://github.com/jupitermission/gristle), so an app can look the same in a terminal or a window.
 
@@ -16,7 +17,6 @@ Rumble shares its controls with [Gristle](https://github.com/jupitermission/gris
 It needs Rust, the JetBrains Mono font, and a Wayland desktop that allows bars, such as Niri, Hyprland or KDE. GNOME doesn't.
 
 ```
-git clone https://github.com/jupitermission/gristle
 git clone https://github.com/jupitermission/rumble
 cd rumble
 cargo run --example bar
