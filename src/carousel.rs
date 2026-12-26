@@ -364,7 +364,7 @@ impl Pen<'_, '_> {
 
     /// A small terminal in a theme's own colours.
     fn sample(&mut self, card: Area, t: Theme, colours: &[Color]) {
-        let (wide, high) = (300f32.min(card.wide * 0.6), 128f32);
+        let (wide, high) = (240f32.min(card.wide * 0.6), 85f32);
         if card.high < high + 40. || wide < 180. {
             return;
         }
@@ -382,15 +382,9 @@ impl Pen<'_, '_> {
         let colour = |n: usize| colours.get(n).copied().unwrap_or(t.text);
         let left = a.x + 14.;
         let mut y = a.y + 10.;
-        let lines: [&[(&str, Color)]; 5] = [
-            &[("~ ", t.accent), ("ls", t.text)],
-            &[("Documents  Music  ", colour(4)), ("notes.md", t.text)],
-            &[("~ ", t.accent), ("git status", t.text)],
-            &[
-                ("  new  ", colour(2)),
-                ("changed  ", colour(1)),
-                ("gone", colour(0)),
-            ],
+        let lines: [&[(&str, Color)]; 3] = [
+            &[("~ ", t.accent), ("echo hello world", t.text)],
+            &[("hello ", colour(4)), ("world", colour(2))],
             &[("~ ", t.accent), ("▏", t.text)],
         ];
         for line in lines {
