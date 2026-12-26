@@ -1,11 +1,15 @@
 //! Rumble shows Gristle's parts on the desktop, with no terminal.
+#[cfg(test)]
+extern crate self as rumble;
+
 mod desktop;
-mod hud;
+mod look;
 mod paint;
 mod panel;
 mod typing;
 mod window;
 pub use desktop::run;
+pub use look::{Area, Hud, Look, Pen, Plain};
 pub use paint::{Canvas, Cells, Painter, icon};
 pub use panel::{Act, Bar, Chart, Day, Fact, Item, Meter, Month, Panel, Row, Size, Week};
 use std::time::Duration;

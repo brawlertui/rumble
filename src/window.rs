@@ -1,8 +1,8 @@
 //! Shows a page made with Gristle in a window of its own.
-use crate::{Canvas, Item, Painter, Panel, Row, hud, paint::rgb, panel::HIGH};
+use crate::{Canvas, Look, Painter, look::Places};
 use gristle::{
     Input, Theme,
-    page::{self, Change, Kind, Look, Page, Screen},
+    page::{Change, Kind, Screen},
 };
 use s::{
     compositor::{CompositorHandler, CompositorState},
@@ -48,41 +48,27 @@ use wayland_protocols::wp::{
 
 type Q = QueueHandle<Client>;
 
-const WIDTH: f32 = 480.;
+/// How wide a window starts, if its look allows it.
+const WIDTH: f32 = 720.;
 
-/// A page laid out as rows in pixels.
-fn laid_out(page: &Page, width: f32) -> Panel {
-    let items = page.items.iter().map(|item| match item {
-        page::Item::Heading(words) => Item::Heading(words.clone()),
-        page::Item::Control(control) => Item::Row(Row {
-            name: control.name.clone(),
-            note: control.note(),
-            level: match control.kind {
-                Kind::Slider(level) => Some(f32::from(level) / 100.),
-                _ => None,
-            },
-            ..Row::default()
-        }),
-    });
-    Panel {
-        title: page.title.clone(),
-        width,
-        items: items.collect(),
-        start: 0,
-        middle: false,
-    }
-}
-
-/// Which control has the keyboard, how far down the page is scrolled, and the slider being dragged.
-#[derive(Default)]
+/// Which control has the keyboard, how far down the page is scrolled, and what is being dragged.
 struct View {
-    look: Look,
+    look: Box<dyn Look>,
     chosen: usize,
     from: f32,
-    slider: Option<usize>,
+    held: Option<usize>,
 }
 
 impl View {
+    fn new(look: impl Look + 'static) -> Self {
+        Self {
+            look: Box::new(look),
+            chosen: 0,
+            from: 0.,
+            held: None,
+        }
+    }
+
     fn key(&mut self, screen: &mut dyn Screen, (wide, high): (f32, f32), input: Input) {
         let page = screen.page();
         let count = page.controls().count();
@@ -93,90 +79,61 @@ impl View {
         match input {
             Input::Down | Input::Next => self.chosen = (self.chosen + 1) % count,
             Input::Up | Input::Back => self.chosen = (self.chosen + count - 1) % count,
-            _ => self.change(screen, &page, |control| control.key(input)),
+            _ => {
+                let control = page.controls().nth(self.chosen);
+                if let Some((control, change)) = control.and_then(|c| Some((c, c.key(input)?))) {
+                    screen.change(control.id, change);
+                }
+            }
         }
-        self.from = match self.look {
-            Look::Plain => laid_out(&page, wide).follow(self.chosen, high, self.from),
-            Look::Hud => hud::follow(&page, self.chosen, high, self.from),
-        };
-    }
-
-    fn change(
-        &self,
-        screen: &mut dyn Screen,
-        page: &Page,
-        how: impl Fn(&page::Control) -> Option<Change>,
-    ) {
-        if let Some(control) = page.controls().nth(self.chosen)
-            && let Some(change) = how(control)
-        {
-            screen.change(control.id, change);
-        }
+        let page = screen.page();
+        self.from = Places::new(&page, &*self.look, wide).follow(self.chosen, high, self.from);
     }
 
     /// The pointer moved here, or its button went down.
-    fn point(
-        &mut self,
-        screen: &mut dyn Screen,
-        (wide, high): (f32, f32),
-        (x, y): (f32, f32),
-        press: bool,
-    ) {
+    fn point(&mut self, screen: &mut dyn Screen, wide: f32, (x, y): (f32, f32), press: bool) {
         let page = screen.page();
-        if self.look == Look::Hud {
-            return self.point_hud(screen, &page, wide, (x, y), press);
-        }
-        let panel = laid_out(&page, wide);
-        let under = panel.inside(y, high.min(panel.size().1), self.from);
+        let places = Places::new(&page, &*self.look, wide);
+        let part = |at: f32, from: f32, long: f32| ((at - from) / long.max(1.)).clamp(0., 1.);
+        let under = places
+            .inside(y, self.from)
+            .and_then(|y| places.controls().position(|(area, _)| area.contains(x, y)));
         if press {
-            self.slider = under
-                .and_then(|y| panel.track_at(x, y))
-                .and_then(|track| track.row);
-        }
-        if let Some(row) = self.slider {
-            self.chosen = row;
-            if let Some(track) = panel.tracks().find(|track| track.row == Some(row)) {
-                let level = (track.at(x) * 100.).round() as u16;
-                self.change(screen, &page, |_| Some(Change::Level(level)));
-            }
-        } else if let Some(row) = under.and_then(|y| panel.row_at(x, y)) {
-            self.chosen = row;
-            if press {
-                self.change(screen, &page, |control| control.key(Input::Enter));
-            }
-        }
-    }
-}
-
-impl View {
-    fn point_hud(
-        &mut self,
-        screen: &mut dyn Screen,
-        page: &Page,
-        wide: f32,
-        (x, y): (f32, f32),
-        press: bool,
-    ) {
-        let spots = hud::spots(page, wide);
-        let under = hud::inside(y, self.from)
-            .and_then(|y| spots.iter().position(|s| y >= s.y && y < s.y + s.high));
-        let gauge = |row: usize| spots.get(row).and_then(|spot| spot.gauge);
-        if press {
-            self.slider = under.filter(|row| {
-                gauge(*row).is_some_and(|(left, long)| (left - 8.0..=left + long + 8.).contains(&x))
+            self.held = under.filter(|row| {
+                places.controls().nth(*row).is_some_and(|(area, control)| {
+                    let track = self.look.track(area, control);
+                    match control.kind {
+                        // With room around it, because it is thin.
+                        Kind::Slider(_) => (track.x - 8.0..=track.right() + 8.).contains(&x),
+                        Kind::Own(_) => true,
+                        _ => false,
+                    }
+                })
             });
         }
-        if let Some(row) = self.slider {
-            self.chosen = row;
-            if let Some((left, long)) = gauge(row) {
-                let level = ((x - left) / long * 100.).round().clamp(0., 100.) as u16;
-                self.change(screen, page, |_| Some(Change::Level(level)));
+        let Some(row) = self.held.or(under) else {
+            return;
+        };
+        self.chosen = row;
+        let Some((area, control)) = places.controls().nth(row) else {
+            return;
+        };
+        let change = match control.kind {
+            Kind::Slider(_) if self.held.is_some() => {
+                let track = self.look.track(area, control);
+                let level = part(x, track.x, track.wide) * 100.;
+                Some(Change::Level(level.round() as u16))
             }
-        } else if let Some(row) = under {
-            self.chosen = row;
-            if press {
-                self.change(screen, page, |control| control.key(Input::Enter));
+            Kind::Own(_) if self.held.is_some() => {
+                let track = self.look.track(area, control);
+                let down = part(y + self.from, track.y, track.high);
+                Some(Change::At(part(x, track.x, track.wide), down))
             }
+            _ if press => control.key(Input::Enter),
+            _ => None,
+        };
+        if let Some(change) = change {
+            screen.change(control.id, change);
         }
     }
 }
@@ -208,7 +165,7 @@ struct Client {
 pub fn window(
     theme: Theme,
     painter: Painter,
-    look: Look,
+    look: impl Look + 'static,
     screen: impl Screen + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
@@ -228,10 +185,9 @@ pub fn window(
             )
         });
     let page = screen.page();
-    let (wide, high) = match look {
-        Look::Plain => laid_out(&page, WIDTH).size(),
-        Look::Hud => (720., hud::tall(&page)),
-    };
+    let view = View::new(look);
+    let wide = view.look.width().min(WIDTH);
+    let high = Places::new(&page, &*view.look, wide).tall();
     let window =
         XdgShell::bind(&globals, &q)?.create_window(surface, WindowDecorations::RequestServer, &q);
     window.set_title(page.title);
@@ -254,10 +210,7 @@ pub fn window(
         stale: true,
         ready: false,
         done: false,
-        view: View {
-            look,
-            ..View::default()
-        },
+        view,
         painter,
         theme,
         screen: Box::new(screen),
@@ -291,33 +244,15 @@ impl Client {
             width,
             height,
         };
-        // A window can be taller than its page.
-        to.block(
-            0,
-            0,
-            width,
-            height,
-            rgb(self.theme.window, self.theme.window),
-        );
-        let (page, wide) = (self.screen.page(), self.size.0 as f32);
-        if self.view.look == Look::Hud {
-            let high = self.size.1 as f32;
-            self.view.from = self.view.from.min(hud::spare(&page, high));
-            self.painter.hud(
-                &page,
-                (self.view.chosen, self.view.from),
-                wide,
-                &self.theme,
-                self.scale,
-                &mut to,
-            );
-        } else {
-            let panel = laid_out(&page, wide);
-            self.view.from = self.view.from.min(panel.spare(self.size.1 as f32));
-            let at = (self.view.chosen, self.view.from);
-            self.painter
-                .panel(&panel, at, &self.theme, self.scale, &mut to);
-        }
+        let page = self.screen.page();
+        let places = Places::new(&page, &*self.view.look, self.size.0 as f32);
+        self.view.chosen = self
+            .view
+            .chosen
+            .min(page.controls().count().saturating_sub(1));
+        self.view.from = self.view.from.min(places.spare(self.size.1 as f32));
+        let at = (self.view.chosen, self.view.from);
+        places.draw(&mut self.painter, at, &self.theme, self.scale, &mut to);
         let surface = self.window.wl_surface();
         if let Some((_, view)) = &self.exact {
             view.set_destination(self.size.0 as i32, self.size.1 as i32);
@@ -367,19 +302,16 @@ impl PointerHandler for Client {
                     continue;
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
-                    self.view.point(screen, room, at, true)
+                    self.view.point(screen, room.0, at, true)
                 }
-                PointerEventKind::Release { button: 0x110, .. } => self.view.slider = None,
-                PointerEventKind::Motion { .. } => self.view.point(screen, room, at, false),
+                PointerEventKind::Release { button: 0x110, .. } => self.view.held = None,
+                PointerEventKind::Motion { .. } => self.view.point(screen, room.0, at, false),
                 PointerEventKind::Axis { vertical, .. } => {
                     let page = screen.page();
-                    let spare = match self.view.look {
-                        Look::Plain => laid_out(&page, room.0).spare(room.1),
-                        Look::Hud => hud::spare(&page, room.1),
-                    };
+                    let spare = Places::new(&page, &*self.view.look, room.0).spare(room.1);
                     let far = match vertical.discrete {
                         0 => vertical.absolute as f32,
-                        clicks => clicks as f32 * HIGH,
+                        clicks => clicks as f32 * 33.,
                     };
                     self.view.from = (self.view.from + far).clamp(0., spare);
                 }
@@ -404,8 +336,15 @@ impl KeyboardHandler for Client {
             Keysym::Tab => Input::Next,
             Keysym::ISO_Left_Tab => Input::Back,
             Keysym::Return | Keysym::KP_Enter => Input::Enter,
+            Keysym::BackSpace => Input::Erase,
             Keysym::space => Input::Char(' '),
-            _ => return,
+            _ => {
+                let words = key.utf8.as_deref().unwrap_or_default();
+                match words.chars().find(|c| !c.is_control()) {
+                    Some(c) => Input::Char(c),
+                    None => return,
+                }
+            }
         };
         let room = self.room();
         self.view.key(&mut *self.screen, room, input);
@@ -519,63 +458,77 @@ s::delegate_xdg_window!(Client);
 s::delegate_registry!(Client);
 
 #[cfg(test)]
-#[path = "../examples/sound/screen.rs"]
-mod screen;
+#[path = "../examples"]
+mod examples {
+    #[path = "mixer/mixer.rs"]
+    pub mod mixer;
+    #[path = "sound/screen.rs"]
+    pub mod sound;
+}
 
 #[cfg(test)]
 mod tests {
-    use super::screen::Sound;
+    use super::examples::{
+        mixer::{self, Mixer},
+        sound::Sound,
+    };
     use super::*;
-    use gristle::{Buffer, Memory, Rect, frame};
-
-    const ROOM: (f32, f32) = (480., 400.);
+    use gristle::{Buffer, Memory, Rect, frame, page};
 
     /// The same app twice: one in a terminal, and one in a window.
-    struct Both {
+    struct Both<S> {
         grid: Buffer,
         memory: Memory,
+        look: Box<dyn page::Look>,
         view: View,
-        terminal: Sound,
-        window: Sound,
+        terminal: S,
+        window: S,
+        room: (f32, f32),
     }
 
-    impl Both {
-        fn new(look: Look) -> Self {
+    impl<S: Screen + Default> Both<S> {
+        fn new(look: impl page::Look + 'static, view: impl Look + 'static) -> Self {
             Self {
                 grid: Buffer::empty(Rect::new(0, 0, 60, 40)),
                 memory: Memory::default(),
-                view: View {
-                    look,
-                    ..View::default()
-                },
-                terminal: Sound::default(),
-                window: Sound::default(),
+                look: Box::new(look),
+                view: View::new(view),
+                terminal: S::default(),
+                window: S::default(),
+                room: (480., 700.),
             }
         }
         fn in_terminal(&mut self, input: Option<Input>) {
-            let (look, sound) = (self.view.look, &mut self.terminal);
+            let (look, screen) = (&*self.look, &mut self.terminal);
             let (theme, memory) = (Theme::default(), &mut self.memory);
             frame(&mut self.grid, theme, memory, input, |ui| {
-                ui.page(ui.area(), look, sound)
+                ui.page(ui.area(), look, screen)
             });
+        }
+        fn key(&mut self, key: Input) {
+            self.in_terminal(Some(key));
+            self.view.key(&mut self.window, self.room, key);
+            self.in_terminal(None);
         }
         fn row(&self, y: u16) -> String {
             let row: String = (2..30).map(|x| self.grid[(x, y)].symbol()).collect();
             row.to_uppercase()
         }
-        /// The name of the lit control in each.
-        fn lit(&mut self) -> [String; 2] {
-            self.in_terminal(None);
-            let chosen = Theme::default().chosen;
-            let y = (0..40).find(|y| self.grid[(1, *y)].bg == chosen).unwrap();
+        fn name(&self, row: usize) -> String {
             let page = self.window.page();
-            let name = &page.controls().nth(self.view.chosen).unwrap().name;
-            [self.row(y), name.to_uppercase()]
+            page.controls().nth(row).unwrap().name.to_uppercase()
+        }
+        /// Where a control is in the window, once it is scrolled.
+        fn area(&self, row: usize) -> crate::Area {
+            let page = self.window.page();
+            let places = Places::new(&page, &*self.view.look, self.room.0);
+            let mut area = places.controls().nth(row).unwrap().0;
+            area.y -= self.view.from;
+            area
         }
     }
 
-    #[test]
-    fn the_same_keys_do_the_same_in_both() {
+    fn the_same_keys<S: Screen + Default + PartialEq + std::fmt::Debug>(mut both: Both<S>) {
         use Input::*;
         let keys = [
             Up,
@@ -586,49 +539,68 @@ mod tests {
             Back,
             Enter,
             Char(' '),
-            Char('x'),
+            Char('c'),
         ];
-        for look in [Look::Plain, Look::Hud] {
-            let (mut both, mut n) = (Both::new(look), 7u32);
-            for i in 0..3000 {
-                // Mixed up, but the same every time this runs.
-                n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                let key = keys[(n >> 16) as usize % keys.len()];
-                both.in_terminal(Some(key));
-                both.view.key(&mut both.window, ROOM, key);
-                assert_eq!(both.terminal, both.window, "after {key:?}, number {i}");
-                let [row, name] = both.lit();
-                assert!(row.starts_with(&name), "{look:?} {i}: {row} and {name}");
-            }
+        let mut n = 7u32;
+        for i in 0..3000 {
+            // Mixed up, but the same every time this runs.
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let key = keys[(n >> 16) as usize % keys.len()];
+            both.key(key);
+            assert_eq!(both.terminal, both.window, "after {key:?}, number {i}");
+            let chosen = Theme::default().chosen;
+            let y = (0..40).find(|y| both.grid[(1, *y)].bg == chosen).unwrap();
+            let (row, name) = (both.row(y), both.name(both.view.chosen));
+            assert!(row.starts_with(&name), "{i}: {row} and {name}");
         }
     }
 
     #[test]
-    fn a_short_hud_scrolls_to_the_lit_control() {
+    fn the_same_keys_do_the_same_plainly() {
+        the_same_keys(Both::<Sound>::new(
+            page::Plain::default(),
+            crate::Plain::default(),
+        ));
+    }
+
+    #[test]
+    fn the_same_keys_do_the_same_in_a_hud() {
+        the_same_keys(Both::<Sound>::new(page::Hud, crate::Hud));
+    }
+
+    #[test]
+    fn the_same_keys_do_the_same_with_your_own_control() {
+        the_same_keys(Both::<Mixer>::new(
+            page::Plain::default(),
+            crate::Plain::default(),
+        ));
+    }
+
+    #[test]
+    fn the_same_keys_do_the_same_with_your_own_look() {
+        the_same_keys(Both::<Mixer>::new(mixer::Needles, mixer::Needles));
+    }
+
+    fn a_short_screen(mut make: impl FnMut() -> Both<Sound>) {
         for lines in 9..30 {
-            let mut both = Both::new(Look::Hud);
+            let mut both = make();
             both.grid = Buffer::empty(Rect::new(0, 0, 60, lines));
-            let room = (480., 160. + f32::from(lines) * 15.);
+            both.room = (480., 160. + f32::from(lines) * 15.);
             for key in [[Input::Down; 9], [Input::Up; 9]].concat() {
-                both.in_terminal(Some(key));
-                both.view.key(&mut both.window, room, key);
-                both.in_terminal(None);
-                let page = both.window.page();
-                let control = page.controls().nth(both.view.chosen).unwrap();
-                let name = control.name.to_uppercase();
+                both.key(key);
+                let row = both.view.chosen;
+                let name = both.name(row);
                 let y = (3..lines).find(|y| both.row(*y).starts_with(&name));
                 assert!(y.is_some(), "{name} can be seen in {lines} lines");
-
-                let spot = hud::spots(&page, room.0)[both.view.chosen];
-                let top = spot.y - both.view.from;
-                assert_eq!(hud::inside(top, both.view.from), Some(spot.y), "{name}");
-                assert!(top + spot.high <= room.1, "{name} in {room:?}");
+                let area = both.area(row);
+                assert!(area.y >= both.view.look.head(), "{name} in {:?}", both.room);
+                assert!(area.foot() <= both.room.1, "{name} in {:?}", both.room);
 
                 // A click lands on what is shown there, and not on what was there before.
-                if matches!(control.kind, Kind::Switch(_)) {
+                if name == "MUTE" || name == "KEY CLICKS" {
                     both.in_terminal(Some(Input::Press(4, y.unwrap())));
-                    both.view
-                        .point(&mut both.window, room, (40., top + 9.), true);
+                    let at = (40., area.y + 9.);
+                    both.view.point(&mut both.window, both.room.0, at, true);
                     assert_eq!(both.terminal, both.window, "{name} in {lines} lines");
                 }
             }
@@ -636,39 +608,83 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_each_control_does_the_same_in_both() {
-        for look in [Look::Plain, Look::Hud] {
-            let mut both = Both::new(look);
-            let page = both.window.page();
-            let panel = laid_out(&page, ROOM.0);
-            let spots = hud::spots(&page, ROOM.0);
-            for (i, control) in page.controls().enumerate() {
-                if control.id == "reset" {
-                    assert_ne!(both.window, Sound::default(), "the clicks did something");
-                }
-                both.in_terminal(None);
-                let name = control.name.to_uppercase();
-                let y = (0..40).find(|y| both.row(*y).starts_with(&name)).unwrap();
-                // The right-hand end of a slider, or a name.
-                let x = match (control.kind, look) {
-                    (Kind::Slider(_), Look::Plain) => 52,
-                    (Kind::Slider(_), Look::Hud) => 41,
-                    _ => 4,
-                };
-                both.in_terminal(Some(Input::Press(x, y)));
-                let (x, y) = if look == Look::Hud {
-                    let spot = spots[i];
-                    (spot.gauge.map_or(40., |(x, long)| x + long), spot.y)
-                } else {
-                    let y = (0..400).find(|y| panel.row_at(20., *y as f32) == Some(i));
-                    let track = panel.tracks().find(|t| t.row == Some(i));
-                    (track.map_or(20., |t| t.x + t.wide), y.unwrap() as f32)
-                };
-                both.view.point(&mut both.window, ROOM, (x, y + 16.), true);
-                both.view.slider = None;
-                assert_eq!(both.terminal, both.window, "{look:?}, after {name}");
+    fn a_short_screen_scrolls_to_the_lit_control() {
+        a_short_screen(|| Both::new(page::Plain::default(), crate::Plain::default()));
+        a_short_screen(|| Both::new(page::Hud, crate::Hud));
+    }
+
+    /// Click the right-hand end of each slider, and then the name of everything else.
+    fn a_click_on_each(mut both: Both<Sound>) {
+        let page = both.window.page();
+        for (row, control) in page.controls().enumerate() {
+            if control.id == "reset" {
+                assert_ne!(both.window, Sound::default(), "the clicks did something");
             }
-            assert_eq!(both.window, Sound::default());
+            both.in_terminal(None);
+            let name = both.name(row);
+            let y = (0..40).find(|y| both.row(*y).starts_with(&name)).unwrap();
+            let slider = matches!(control.kind, Kind::Slider(_));
+            let track = both.look.track(Rect::new(0, y, 60, 3), control);
+            let x = if slider { track.right() - 1 } else { 4 };
+            both.in_terminal(Some(Input::Press(x, y)));
+            let area = both.area(row);
+            let track = both.view.look.track(area, control);
+            let x = if slider { track.right() } else { 40. };
+            let at = (x, area.y + 16.);
+            both.view.point(&mut both.window, both.room.0, at, true);
+            both.view.held = None;
+            assert_eq!(both.terminal, both.window, "after {name}");
         }
+        assert_eq!(both.window, Sound::default());
+    }
+
+    #[test]
+    fn a_click_on_each_control_does_the_same_in_both() {
+        a_click_on_each(Both::new(page::Plain::default(), crate::Plain::default()));
+        a_click_on_each(Both::new(page::Hud, crate::Hud));
+    }
+
+    fn balance(mixer: &Mixer) -> u16 {
+        let page = mixer.page();
+        match page.controls().find(|c| c.id == "balance").unwrap().kind {
+            Kind::Own(balance) => balance,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_control_of_your_own_can_be_dragged_in_both() {
+        let mut both = Both::<Mixer>::new(mixer::Needles, mixer::Needles);
+        both.in_terminal(None);
+        let page = both.window.page();
+        let row = page.controls().position(|c| c.id == "balance").unwrap();
+        let control = page.controls().nth(row).unwrap();
+        let y = (0..40)
+            .find(|y| both.row(*y).starts_with("BALANCE"))
+            .unwrap();
+        let r = Rect::new(
+            0,
+            y,
+            60,
+            page::Look::rows(&mixer::Needles, &page::Item::Control(control.clone())).0,
+        );
+        let track = both.look.track(r, control);
+        both.in_terminal(Some(Input::Press(track.x, track.y)));
+        assert_eq!(balance(&both.terminal), 0, "all the way left");
+        both.in_terminal(Some(Input::Drag(track.right() - 1, track.y)));
+        assert_eq!(balance(&both.terminal), 100, "all the way right");
+
+        let track = both.view.look.track(both.area(row), control);
+        let wide = both.room.0;
+        both.view
+            .point(&mut both.window, wide, (track.x, track.y + 2.), true);
+        assert_eq!(balance(&both.window), 0, "all the way left");
+        // Dragging goes on past the end, and off the control.
+        both.view
+            .point(&mut both.window, wide, (track.right() + 50., 5.), false);
+        assert_eq!(balance(&both.window), 100, "all the way right");
+        assert_eq!(both.terminal, both.window);
+        both.key(Input::Char('c'));
+        assert_eq!((balance(&both.terminal), balance(&both.window)), (50, 50));
     }
 }

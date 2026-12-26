@@ -2,7 +2,7 @@
 //! the computer.
 //!
 //! `cargo run --example sound`, then any of `-- --terminal --hud --theme Nord`
-use gristle::{Color, Theme, page::Look, terminal};
+use gristle::{Color, Theme, page, terminal};
 use rumble::Painter;
 
 mod screen;
@@ -27,11 +27,8 @@ const AMBER: Theme = Theme {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sound = screen::Sound::default();
     let asked = |word: &str| std::env::args().any(|given| given == word);
-    let (look, mut theme) = if asked("--hud") {
-        (Look::Hud, AMBER)
-    } else {
-        (Look::Plain, Theme::default())
-    };
+    let hud = asked("--hud");
+    let mut theme = if hud { AMBER } else { Theme::default() };
     if let Some(name) = std::env::args().skip_while(|word| word != "--theme").nth(1) {
         let Some((_, found)) = Theme::ALL.iter().find(|(known, _)| *known == name) else {
             let names = Theme::ALL.map(|(known, _)| known).join(", ");
@@ -41,11 +38,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if asked("--terminal") {
         terminal::run(theme, move |ui| {
-            ui.page(ui.area(), look, &mut sound);
+            if hud {
+                ui.page(ui.area(), &page::Hud, &mut sound);
+            } else {
+                ui.page(ui.area(), &page::Plain::default(), &mut sound);
+            }
             false
         })?;
         return Ok(());
     }
     let painter = Painter::new("JetBrains Mono", 14., &[]);
-    rumble::window(theme, painter, look, sound)
+    if hud {
+        rumble::window(theme, painter, rumble::Hud, sound)
+    } else {
+        rumble::window(theme, painter, rumble::Plain::default(), sound)
+    }
 }
