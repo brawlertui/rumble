@@ -22,7 +22,7 @@ cd rumble
 cargo run --example bar
 ```
 
-Click the icons to open the pop-up, and press Esc to close it. Ctrl+C in the terminal stops the bar.
+Click an icon to open its panel. Tab moves to the next one, and Esc closes it. Ctrl+C in the terminal stops the bar.
 
 ## Thanks
 

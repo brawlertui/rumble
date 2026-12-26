@@ -14,9 +14,12 @@ pub const PAD: f32 = 10.;
 
 pub trait App {
     fn bar(&mut self, ui: &mut gristle::Ui);
-    fn popup(&mut self, ui: &mut gristle::Ui);
-    /// The pop-up's size in cells, while it is open.
-    fn open(&self) -> Option<(u16, u16)>;
+    /// A pop-up made of Gristle's parts.
+    fn popup(&mut self, _ui: &mut gristle::Ui) {}
+    /// That pop-up's size in cells, while it is open.
+    fn open(&self) -> Option<(u16, u16)> {
+        None
+    }
     fn close(&mut self);
     /// A pop-up made of rows, shown instead of `popup` while there is one.
     fn panel(&self) -> Option<Panel> {
