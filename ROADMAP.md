@@ -10,7 +10,7 @@ The one plan for Rumble. A box is ticked when the thing works, or the decision i
 
 ## Version 0.1: A bar and a pop-up
 
-- [ ] A bar on every screen, which comes back when a screen is unplugged or sleeps
+- [x] A bar on every screen, which comes back when a screen is unplugged or sleeps
 - [ ] A pop-up that closes with Esc or a click outside, then returns you to what you were doing
 - [x] Mouse and keyboard, including held-down keys
 - [ ] Sharp text and icons at any screen size
