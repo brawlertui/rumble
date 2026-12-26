@@ -13,13 +13,14 @@ The one plan for Rumble. A box is ticked when the thing works, or the decision i
 - [x] A bar on every screen, which comes back when a screen is unplugged or sleeps
 - [ ] A pop-up that closes with Esc or a click outside, then returns you to what you were doing
 - [x] Mouse and keyboard, including held-down keys
-- [ ] Sharp text and icons at any screen size
+- [ ] Sharp text and icons at any screen size, checked at 100%, 125%, 150% and 200%
 - [x] Panels with three sizes of text, sliders and small charts
 - [x] A calendar, by the month
 - [x] Panels that scroll when the screen is too short for them
 - [x] Backgrounds that can let a little of the desktop through, while words stay solid
 - [ ] Themes that change while it's running
 - [ ] Every part is checked against a saved picture of itself
+- [ ] Uses a released version of Gristle, so the two folders needn't sit side by side
 
 ## Version 0.2: Everything a desktop shell needs
 
