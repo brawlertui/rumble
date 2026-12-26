@@ -11,6 +11,8 @@ publish = false
 # Until Gristle has a release, keep the two folders side by side.
 gristle = { path = "../gristle", default-features = false }
 cosmic-text = "=0.19.0"
+# Only for the carousel. JPEG, PNG and WebP are what wallpapers come as.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 resvg = { version = "0.45", default-features = false }
 smithay-client-toolkit = "=0.19.2"
 wayland-client = "0.31"
