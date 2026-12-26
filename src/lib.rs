@@ -4,7 +4,7 @@ mod paint;
 mod panel;
 pub use desktop::run;
 pub use paint::{Canvas, Cells, Painter, icon};
-pub use panel::{Item, Panel, Row, Size};
+pub use panel::{Act, Fact, Item, Panel, Row, Size};
 use std::time::Duration;
 
 pub const BAR: f32 = 30.;
@@ -22,8 +22,8 @@ pub trait App {
     fn panel(&self) -> Option<Panel> {
         None
     }
-    /// A row of the panel was chosen, counting from 0 and leaving out the lines.
-    fn picked(&mut self, _row: usize) {}
+    /// Something was done in the panel.
+    fn act(&mut self, _act: Act) {}
     /// Bring facts such as the time up to date, and say how long until it is worth looking again.
     fn tick(&mut self) -> Duration;
 }

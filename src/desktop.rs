@@ -1,5 +1,5 @@
 //! Talks to the compositor: a bar on every screen, and one pop-up.
-use crate::{App, BAR, Canvas, Cells, PAD, Painter, Panel, ROW};
+use crate::{Act, App, BAR, Canvas, Cells, PAD, Painter, Panel, ROW, panel::STEP};
 use gristle::{Buffer, Input, Memory, Rect, Theme, frame};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use s::{
@@ -8,7 +8,7 @@ use s::{
     registry::{ProvidesRegistryState, RegistryState},
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RepeatInfo},
         pointer::{
             PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
         },
@@ -17,6 +17,7 @@ use s::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use smithay_client_toolkit as s;
+use std::time::{Duration, Instant};
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     globals::registry_queue_init,
@@ -85,6 +86,12 @@ struct Client {
     pointer: Option<WlPointer>,
     keyboard: Option<WlKeyboard>,
     held: bool,
+    /// The panel's slider being dragged: a row's, or the fact's.
+    slider: Option<Option<usize>>,
+    /// A key being held down, and when it next counts as pressed again.
+    again: Option<(u32, Input, Instant)>,
+    /// How long a key is held before it repeats, and the time between repeats.
+    repeat: Option<(Duration, Duration)>,
     /// The screen last clicked on, where a pop-up belongs.
     last: Option<WlOutput>,
     windows: Vec<Window>,
@@ -119,6 +126,9 @@ pub fn run(
         pointer: None,
         keyboard: None,
         held: false,
+        slider: None,
+        again: None,
+        repeat: None,
         last: None,
         windows: Vec::new(),
         painter,
@@ -127,7 +137,11 @@ pub fn run(
     };
     loop {
         queue.dispatch_pending(&mut client)?;
-        let wait = client.app.tick();
+        client.press_again();
+        let mut wait = client.app.tick();
+        if let Some((_, _, next)) = client.again {
+            wait = wait.min(next.saturating_duration_since(Instant::now()));
+        }
         client.match_popup(&q);
         client.draw();
         queue.flush()?;
@@ -227,6 +241,17 @@ impl Client {
     /// Open or close the pop-up, so that it agrees with what the app wants.
     fn match_popup(&mut self, q: &Q) {
         let want = self.wanted();
+        // The same panel with more or fewer rows stays open.
+        if let (Some(Popup::Panel(wide, high)), Some(panel)) = (want, self.app.panel()) {
+            for w in &mut self.windows {
+                let same = w.drawn.as_ref().is_some_and(|d| d.0.title == panel.title);
+                if same && w.popup.is_some() && w.popup != want {
+                    w.popup = want;
+                    w.layer.set_size(wide.ceil() as u32, high.ceil() as u32);
+                    w.layer.commit();
+                }
+            }
+        }
         self.windows
             .retain(|w| w.popup.is_none() || w.popup == want);
         if want.is_some() && !self.windows.iter().any(|w| w.popup.is_some()) {
@@ -268,9 +293,9 @@ impl Client {
         }
         if let Some(Popup::Panel(..)) = self.windows[i].popup {
             if let Some(panel) = self.app.panel()
-                && let Some(row) = panel.key(&mut self.windows[i].chosen, input)
+                && let Some(act) = panel.key(&mut self.windows[i].chosen, input)
             {
-                self.app.picked(row);
+                self.app.act(act);
             }
             return;
         }
@@ -287,6 +312,24 @@ impl Client {
         frame(&mut w.grid, *theme, &mut w.memory, Some(input), |ui| {
             if popup { app.popup(ui) } else { app.bar(ui) }
         });
+    }
+
+    /// Press a held key again, if it is time.
+    fn press_again(&mut self) {
+        let Some((key, input, next)) = self.again else {
+            return;
+        };
+        let now = Instant::now();
+        if now < next {
+            return;
+        }
+        let window = self.windows.iter().position(|w| w.popup.is_some());
+        self.again = None;
+        if let (Some(i), Some((_, between))) = (window, self.repeat) {
+            self.send(i, input);
+            // Counted from now, so a slow moment is never followed by a burst.
+            self.again = Some((key, input, now + between));
+        }
     }
 
     fn draw(&mut self) {
@@ -420,6 +463,12 @@ impl PointerHandler for Client {
         events: &[PointerEvent],
     ) {
         for e in events {
+            // Even if the pop-up it began in has gone.
+            if let PointerEventKind::Release { button: 0x110, .. } = e.kind {
+                self.held = false;
+                self.slider = None;
+                continue;
+            }
             let Some(i) = self
                 .windows
                 .iter()
@@ -442,8 +491,15 @@ impl PointerHandler for Client {
                 {
                     false
                 }
-                PointerEventKind::Release { button: 0x110, .. } => {
-                    self.held = false;
+                PointerEventKind::Axis { vertical, .. } => {
+                    let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+                    if let Some(Popup::Panel(..)) = self.windows[i].popup
+                        && let Some(track) = self.app.panel().and_then(|p| p.track_at(x, y))
+                    {
+                        // One click of a wheel is 15. A touchpad sends many smaller numbers.
+                        let level = track.level - vertical.absolute as f32 / 15. * STEP;
+                        self.app.act(Act::Slid(track.row, level.clamp(0., 1.)));
+                    }
                     continue;
                 }
                 _ => continue,
@@ -453,10 +509,23 @@ impl PointerHandler for Client {
             }
             if let Some(Popup::Panel(..)) = self.windows[i].popup {
                 let (x, y) = (e.position.0 as f32, e.position.1 as f32);
-                if let Some(row) = self.app.panel().and_then(|p| p.row_at(x, y)) {
+                let Some(panel) = self.app.panel() else {
+                    continue;
+                };
+                if press {
+                    self.slider = panel.track_at(x, y).map(|t| t.row);
+                }
+                if let Some(row) = self.slider {
+                    if let Some(track) = panel.tracks().find(|t| t.row == row) {
+                        self.app.act(Act::Slid(row, track.at(x)));
+                    }
+                    if let Some(row) = row {
+                        self.windows[i].chosen = row;
+                    }
+                } else if let Some(row) = panel.row_at(x, y) {
                     self.windows[i].chosen = row;
                     if press {
-                        self.app.picked(row);
+                        self.app.act(Act::Picked(row));
                     }
                 }
                 continue;
@@ -505,7 +574,25 @@ impl KeyboardHandler for Client {
                 _ => return,
             },
         };
+        // Only moving repeats: holding M should not switch the sound off and on.
+        let moves = matches!(
+            input,
+            Input::Up | Input::Down | Input::Left | Input::Right | Input::Next | Input::Back
+        );
+        self.again = self
+            .repeat
+            .filter(|_| moves)
+            .map(|(delay, _)| (key.raw_code, input, Instant::now() + delay));
         self.send(i, input);
+    }
+    fn update_repeat_info(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, info: RepeatInfo) {
+        self.repeat = match info {
+            RepeatInfo::Repeat { rate, delay } => Some((
+                Duration::from_millis(delay.into()),
+                Duration::from_secs(1) / rate.get(),
+            )),
+            RepeatInfo::Disable => None,
+        };
     }
     fn enter(
         &mut self,
@@ -518,8 +605,14 @@ impl KeyboardHandler for Client {
         _: &[Keysym],
     ) {
     }
-    fn leave(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: &WlSurface, _: u32) {}
-    fn release_key(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: u32, _: KeyEvent) {}
+    fn leave(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: &WlSurface, _: u32) {
+        self.again = None;
+    }
+    fn release_key(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: u32, key: KeyEvent) {
+        if self.again.is_some_and(|(held, ..)| held == key.raw_code) {
+            self.again = None;
+        }
+    }
     fn update_modifiers(
         &mut self,
         _: &Connection,
@@ -547,7 +640,12 @@ impl SeatHandler for Client {
     }
     fn remove_capability(&mut self, _: &Connection, _: &Q, _: WlSeat, cap: Capability) {
         match cap {
-            Capability::Keyboard => drop(self.keyboard.take().map(|k| k.release())),
+            Capability::Keyboard => {
+                self.again = None;
+                if let Some(keyboard) = self.keyboard.take() {
+                    keyboard.release();
+                }
+            }
             Capability::Pointer => drop(self.pointer.take().map(|p| p.release())),
             _ => {}
         }

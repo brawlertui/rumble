@@ -1,5 +1,5 @@
 //! Turns a grid of characters into pixels.
-use crate::panel::{EDGE, FOOT, HEAD, HIGH, Item, Panel, SIDE, Size};
+use crate::panel::{EDGE, FOOT, HEAD, HIGH, Item, LARGE, Panel, SIDE, Size};
 use cosmic_text::{
     Attrs, Buffer as Text, Color as Ink, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
@@ -225,6 +225,26 @@ impl Painter {
         wide
     }
 
+    /// The words, cut short with a "…" if they need more room than there is.
+    fn fit(&mut self, words: &str, size: Size, scale: f32, most: f32) -> String {
+        // Names come from devices and other apps, and must stay on one line.
+        let mut words: String = words
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let at = (0., 0., HIGH);
+        if self.words(&words, size, Color::Reset, scale, at, None) <= most {
+            return words;
+        }
+        while words.pop().is_some() {
+            let short = format!("{}…", words.trim_end());
+            if self.words(&short, size, Color::Reset, scale, at, None) <= most {
+                return short;
+            }
+        }
+        words
+    }
+
     fn picture(
         &self,
         icon: char,
@@ -290,9 +310,37 @@ impl Painter {
 
         let mut row_number = 0;
         for (y, item) in panel.places() {
-            let Item::Row(row) = item else {
-                line(to, y + 4.);
-                continue;
+            let row = match item {
+                Item::Row(row) => row,
+                Item::Line => {
+                    line(to, y + 4.);
+                    continue;
+                }
+                Item::Heading(words) => {
+                    line(to, y + 12.);
+                    let words = words.to_uppercase();
+                    let at = (SIDE, y + 25., 16.);
+                    self.words(&words, Size::Small, t.quiet, scale, at, Some(to));
+                    continue;
+                }
+                Item::Fact(fact) => {
+                    let (y, x) = (y + 10., SIDE + 42.);
+                    let at = (SIDE, y + (LARGE - 28.) / 2.);
+                    self.picture(fact.icon, 28., t.text, scale, at, to);
+                    let at = (x, y, LARGE);
+                    let large = self.words(&fact.large, Size::Large, t.text, scale, at, Some(to));
+                    let most = wide - SIDE - x - large - 16.;
+                    for (words, size, ink, down) in [
+                        (&fact.name, Size::Normal, t.text, 0.),
+                        (&fact.note, Size::Small, t.quiet, 20.),
+                    ] {
+                        let words = self.fit(words, size, scale, most);
+                        let w = self.words(&words, size, ink, scale, (0., 0., 20.), None);
+                        let at = (wide - SIDE - w, y + down, 20.);
+                        self.words(&words, size, ink, scale, at, Some(to));
+                    }
+                    continue;
+                }
             };
             let on = row_number == chosen;
             row_number += 1;
@@ -307,15 +355,12 @@ impl Painter {
                 self.picture(icon, 16., ink, scale, (x, y + (HIGH - 16.) / 2.), to);
                 x += 26.;
             }
-            self.words(
-                &row.name,
-                Size::Normal,
-                t.text,
-                scale,
-                (x, y, HIGH),
-                Some(to),
-            );
             let w = self.words(&row.note, Size::Small, t.quiet, scale, (0., 0., HIGH), None);
+            let track = panel.tracks().find(|t| t.row == Some(row_number - 1));
+            let end = track.map_or(wide - SIDE - w, |t| t.x);
+            let name = self.fit(&row.name, Size::Normal, scale, end - x - 12.);
+            let at = (x, y, HIGH);
+            self.words(&name, Size::Normal, t.text, scale, at, Some(to));
             self.words(
                 &row.note,
                 Size::Small,
@@ -324,6 +369,24 @@ impl Painter {
                 (wide - SIDE - w, y, HIGH),
                 Some(to),
             );
+        }
+
+        let dim = panel
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Fact(fact) if fact.dim));
+        for track in panel.tracks() {
+            let (left, top) = (real(track.x), real(track.y));
+            let high = real(track.y + track.high) - top;
+            let full = if track.row.is_none() && !dim {
+                t.accent
+            } else {
+                t.quiet
+            };
+            for (part, c) in [(1., t.edge), (track.level.clamp(0., 1.), full)] {
+                let end = real(track.x + track.wide * part);
+                to.block(left, top, end - left, high, rgb(c, c));
+            }
         }
 
         let top = high - EDGE - FOOT;

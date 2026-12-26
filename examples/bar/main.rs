@@ -1,9 +1,9 @@
-//! A bar with a pop-up. Only the clock is real, and nothing on the computer is changed.
+//! A bar with pop-ups. Only the clock is real, and nothing on the computer is changed.
 //!
 //! Show it: `cargo run --example bar`
 //! Or draw it into picture files, with no desktop: `cargo run --example bar -- FOLDER SCALE`
 use gristle::{Buffer, Memory, Rect, Theme, Ui, frame, line};
-use rumble::{App, BAR, Canvas, Item, PAD, Painter, Panel, ROW, Row, icon};
+use rumble::{Act, App, BAR, Canvas, Fact, Item, PAD, Painter, Panel, ROW, Row, icon};
 use std::time::Duration;
 
 macro_rules! icons {
@@ -22,7 +22,13 @@ fn painter() -> Painter {
         "lock",
         "moon",
         "log-out",
-        "rotate-ccw"
+        "rotate-ccw",
+        "headphones",
+        "radio",
+        "app-window",
+        "mic",
+        "mic-off",
+        "volume-x"
     ];
     Painter::new("JetBrains Mono", 14., &icons).solid(0.95)
 }
@@ -38,13 +44,41 @@ const LOCK: char = icon(7);
 const SLEEP: char = icon(8);
 const SIGN_OUT: char = icon(9);
 const RESTART: char = icon(10);
+const HEADPHONES: char = icon(11);
+const RADIO: char = icon(12);
+const WINDOW: char = icon(13);
+const MIC: char = icon(14);
+const MIC_OFF: char = icon(15);
+const SILENT: char = icon(16);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    Settings,
+    Sound,
+    Power,
+}
+
+/// Something with a volume, which can be muted.
+struct Voice {
+    icon: char,
+    name: &'static str,
+    level: f32,
+    muted: bool,
+}
+
+const OUTPUTS: [(char, &str); 2] = [
+    (SOUND, "Built-in speakers"),
+    (HEADPHONES, "Bluetooth headphones"),
+];
 
 struct Bar {
     clock: String,
     space: usize,
-    open: bool,
-    power: bool,
-    sound: u16,
+    open: Option<Open>,
+    sound: Voice,
+    output: usize,
+    apps: Vec<Voice>,
+    mic: bool,
     light: u16,
     wifi: bool,
     night: bool,
@@ -55,13 +89,39 @@ impl Default for Bar {
         Self {
             clock: String::new(),
             space: 0,
-            open: false,
-            power: false,
-            sound: 40,
+            open: None,
+            sound: voice(SOUND, "", 0.4),
+            output: 0,
+            apps: vec![voice(RADIO, "Radio", 0.7), voice(WINDOW, "Chromium", 0.35)],
+            mic: false,
             light: 65,
             wifi: true,
             night: false,
         }
+    }
+}
+
+fn voice(icon: char, name: &'static str, level: f32) -> Voice {
+    Voice {
+        icon,
+        name,
+        level,
+        muted: false,
+    }
+}
+
+impl Voice {
+    fn words(&self) -> String {
+        if self.muted {
+            "Muted".into()
+        } else {
+            format!("{:.0}%", self.level * 100.)
+        }
+    }
+
+    /// Moving a muted slider means you want to hear it.
+    fn slide(&mut self, level: f32) {
+        (self.level, self.muted) = (level, false);
     }
 }
 
@@ -91,25 +151,33 @@ impl App for Bar {
             &self.clock,
             t.text,
         );
-        let words = format!("{BELL}  {SUN}  {SOUND}  {WIFI}  {BLUETOOTH}  {BATTERY}  82%");
-        let wide = words.chars().count() as u16 + 2;
-        let right = Rect {
-            x: all.width.saturating_sub(wide + 4),
-            width: wide,
-            ..all
-        };
-        if ui.tab(right, &words, self.open) {
-            (self.open, self.power) = (!self.open, false);
-        }
-        let end = Rect {
-            x: right.right(),
-            width: 4,
-            ..all
-        };
-        if ui.tab(end, &format!("{POWER} "), self.power) {
-            (self.open, self.power) = (false, !self.power);
-        }
-        for part in [right, end] {
+        let sound = if self.sound.muted { SILENT } else { SOUND };
+        let mut x = all.width;
+        for (words, opens) in [
+            (format!("{POWER} "), Some(Open::Power)),
+            (
+                format!("{WIFI}  {BLUETOOTH}  {BATTERY}  82%"),
+                Some(Open::Settings),
+            ),
+            (format!("{sound} "), Some(Open::Sound)),
+            (format!("{BELL}  {SUN}"), None),
+        ] {
+            let wide = words.chars().count() as u16 + 2;
+            x = x.saturating_sub(wide);
+            let part = Rect {
+                x,
+                width: wide,
+                ..all
+            };
+            let Some(opens) = opens else {
+                let at = Rect { x: x + 1, ..part };
+                ui.text(at, &words, t.soft);
+                continue;
+            };
+            let on = self.open == Some(opens);
+            if ui.tab(part, &words, on) {
+                self.open = (!on).then_some(opens);
+            }
             ui.buf.set_style(part, gristle::Style::new().fg(t.soft));
         }
     }
@@ -124,7 +192,12 @@ impl App for Bar {
             }
             .intersection(all)
         };
-        ui.slider(at(0, 2), "Sound", "Speakers", &mut self.sound);
+        let mut sound = (self.sound.level * 100.).round() as u16;
+        let before = sound;
+        ui.slider(at(0, 2), "Sound", OUTPUTS[self.output].1, &mut sound);
+        if sound != before {
+            self.sound.slide(f32::from(sound) / 100.);
+        }
         ui.slider(at(3, 2), "Brightness", "Built-in screen", &mut self.light);
         ui.switch(at(6, 2), "Wi-Fi", "Home", &mut self.wifi);
         ui.switch(
@@ -143,25 +216,53 @@ impl App for Bar {
             "Close",
             true,
         ) {
-            self.open = false;
+            self.open = None;
         }
     }
 
     fn open(&self) -> Option<(u16, u16)> {
-        self.open.then_some((48, 13))
+        (self.open == Some(Open::Settings)).then_some((48, 13))
     }
 
     fn close(&mut self) {
-        (self.open, self.power) = (false, false);
+        self.open = None;
     }
 
     fn panel(&self) -> Option<Panel> {
-        self.power.then(power)
+        match self.open? {
+            Open::Settings => None,
+            Open::Sound => Some(self.sound_panel()),
+            Open::Power => Some(power()),
+        }
     }
 
-    /// Only an example, so nothing really happens.
-    fn picked(&mut self, _row: usize) {
-        self.power = false;
+    fn act(&mut self, act: Act) {
+        if self.open != Some(Open::Sound) {
+            // Only an example, so nothing really happens.
+            if let Act::Picked(_) = act {
+                self.open = None;
+            }
+            return;
+        }
+        let first_app = OUTPUTS.len();
+        match act {
+            Act::Picked(row) if row < first_app => self.output = row,
+            Act::Picked(row) => match self.apps.get_mut(row - first_app) {
+                Some(app) => app.muted = !app.muted,
+                None => self.mic = !self.mic,
+            },
+            Act::Slid(None, level) => self.sound.slide(level),
+            Act::Slid(Some(row), level) => {
+                if let Some(app) = row
+                    .checked_sub(first_app)
+                    .and_then(|i| self.apps.get_mut(i))
+                {
+                    app.slide(level);
+                }
+            }
+            Act::Letter('m' | 'M') => self.sound.muted = !self.sound.muted,
+            Act::Letter(_) => {}
+        }
     }
 
     fn tick(&mut self) -> Duration {
@@ -173,8 +274,57 @@ impl App for Bar {
     }
 }
 
+impl Bar {
+    fn sound_panel(&self) -> Panel {
+        let row = |icon, name: &str, note: String, level| {
+            Item::Row(Row {
+                icon: Some(icon),
+                name: name.into(),
+                note,
+                key: None,
+                level,
+            })
+        };
+        let mut items = vec![
+            Item::Fact(Fact {
+                icon: if self.sound.muted { SILENT } else { SOUND },
+                large: self.sound.words(),
+                name: OUTPUTS[self.output].1.into(),
+                note: "Playing: Radio".into(),
+                level: Some(self.sound.level),
+                dim: self.sound.muted,
+            }),
+            Item::Heading("Play through".into()),
+        ];
+        for (i, (icon, name)) in OUTPUTS.into_iter().enumerate() {
+            let note = if i == self.output { "In use" } else { "" };
+            items.push(row(icon, name, note.into(), None));
+        }
+        items.push(Item::Heading("Apps".into()));
+        for app in &self.apps {
+            items.push(row(app.icon, app.name, app.words(), Some(app.level)));
+        }
+        items.push(Item::Heading("Microphone".into()));
+        let (icon, note) = if self.mic {
+            (MIC, "On")
+        } else {
+            (MIC_OFF, "Muted")
+        };
+        items.push(row(icon, "Built-in microphone", note.into(), None));
+        Panel {
+            title: "Sound".into(),
+            width: 412.,
+            items,
+            keys: vec![key("←→", "Volume"), key("M", "Mute"), key("Esc", "Close")],
+        }
+    }
+}
+
+fn key(key: &str, what: &str) -> (String, String) {
+    (key.into(), what.into())
+}
+
 fn power() -> Panel {
-    let key = |key: &str, what: &str| (key.to_string(), what.to_string());
     Panel {
         title: "Power".into(),
         width: 300.,
@@ -201,7 +351,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
     let (mut painter, mut app, theme) = (painter(), Bar::default(), Theme::default());
     app.tick();
-    app.open = true;
+    app.open = Some(Open::Settings);
     for popup in [false, true] {
         let cells = painter.cells(scale, if popup { ROW } else { BAR });
         let pad = if popup { (PAD * scale) as u32 } else { 0 };
@@ -239,30 +389,32 @@ fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
             &bytes,
         )?;
     }
-    let panel = power();
-    let (width, height) = panel.size();
-    let (width, height) = (
-        (width * scale).round() as u32,
-        (height * scale).round() as u32,
-    );
-    let mut bytes = vec![0; (width * height * 4) as usize];
-    painter.panel(
-        &panel,
-        0,
-        &theme,
-        scale,
-        &mut Canvas {
-            bytes: &mut bytes,
+    for (name, panel) in [("power", power()), ("sound", app.sound_panel())] {
+        let (width, height) = panel.size();
+        let (width, height) = (
+            (width * scale).round() as u32,
+            (height * scale).round() as u32,
+        );
+        let mut bytes = vec![0; (width * height * 4) as usize];
+        painter.panel(
+            &panel,
+            0,
+            &theme,
+            scale,
+            &mut Canvas {
+                bytes: &mut bytes,
+                width,
+                height,
+            },
+        );
+        save(
+            &format!("{folder}/{name}-{scale}.ppm"),
             width,
             height,
-        },
-    );
-    save(
-        &format!("{folder}/power-{scale}.ppm"),
-        width,
-        height,
-        &bytes,
-    )
+            &bytes,
+        )?;
+    }
+    Ok(())
 }
 
 fn save(file: &str, width: u32, height: u32, bytes: &[u8]) -> std::io::Result<()> {

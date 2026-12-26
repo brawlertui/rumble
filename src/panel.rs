@@ -29,6 +29,8 @@ pub struct Row {
     pub note: String,
     /// The letter that chooses this row from anywhere in the panel.
     pub key: Option<char>,
+    /// How full its slider is, from 0 to 1, if it has one.
+    pub level: Option<f32>,
 }
 
 impl Row {
@@ -38,12 +40,29 @@ impl Row {
             name: name.into(),
             note: key.to_uppercase().collect(),
             key: Some(key),
+            level: None,
         }
     }
 }
 
+/// The one thing a panel is about, in large words.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fact {
+    pub icon: char,
+    pub large: String,
+    pub name: String,
+    pub note: String,
+    /// How full its slider is, from 0 to 1, if it has one.
+    pub level: Option<f32>,
+    /// Show the slider without colour, for something that is switched off.
+    pub dim: bool,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Item {
+    Fact(Fact),
+    /// A line, and small words saying what comes next.
+    Heading(String),
     Row(Row),
     /// A thin line between groups.
     Line,
@@ -57,6 +76,41 @@ pub struct Panel {
     /// Each key and what it does, along the bottom.
     pub keys: Vec<(String, String)>,
 }
+
+/// What someone did in a panel. Rows count from 0 and leave out everything else.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Picked(usize),
+    /// A row's slider moved, or the fact's when there is no row. From 0 to 1.
+    Slid(Option<usize>, f32),
+    /// A letter that belongs to no row.
+    Letter(char),
+}
+
+/// A slider, and where it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Track {
+    pub row: Option<usize>,
+    pub x: f32,
+    pub y: f32,
+    pub wide: f32,
+    pub high: f32,
+    pub level: f32,
+}
+
+impl Track {
+    /// How full it would be with its end at `x`.
+    pub fn at(&self, x: f32) -> f32 {
+        ((x - self.x) / self.wide).clamp(0., 1.)
+    }
+}
+
+/// How far one press of a key or one click of a wheel goes.
+pub(crate) const STEP: f32 = 0.05;
+/// A slider in a row, and the room for the words after it.
+const TRACK: f32 = 120.;
+const AFTER: f32 = 44.;
+pub(crate) const LARGE: f32 = 40.;
 
 pub(crate) const EDGE: f32 = 1.;
 pub(crate) const HEAD: f32 = 32.;
@@ -85,7 +139,7 @@ impl Panel {
     fn rows(&self) -> impl Iterator<Item = (f32, &Row)> {
         self.places().filter_map(|(y, item)| match item {
             Item::Row(row) => Some((y, row)),
-            Item::Line => None,
+            _ => None,
         })
     }
 
@@ -97,24 +151,67 @@ impl Panel {
         self.rows().position(|(top, _)| y >= top && y < top + HIGH)
     }
 
-    /// Move around with the keys. Gives back the row that was picked, if one was.
-    pub fn key(&self, chosen: &mut usize, input: Input) -> Option<usize> {
+    pub(crate) fn tracks(&self) -> impl Iterator<Item = Track> {
+        let mut rows = 0;
+        self.places().filter_map(move |(top, item)| match item {
+            Item::Fact(fact) => fact.level.map(|level| Track {
+                row: None,
+                x: SIDE,
+                y: top + 10. + LARGE + 12.,
+                wide: self.width - SIDE * 2.,
+                high: 6.,
+                level,
+            }),
+            Item::Row(row) => {
+                rows += 1;
+                row.level.map(|level| Track {
+                    row: Some(rows - 1),
+                    x: self.width - SIDE - AFTER - TRACK,
+                    y: top + (HIGH - 4.) / 2.,
+                    wide: TRACK,
+                    high: 4.,
+                    level,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    /// The slider under this point, with room around it because it is thin.
+    pub(crate) fn track_at(&self, x: f32, y: f32) -> Option<Track> {
+        self.tracks().find(|t| {
+            let middle = t.y + t.high / 2.;
+            (t.x - 8.0..=t.x + t.wide + 8.).contains(&x) && (y - middle).abs() <= 12.
+        })
+    }
+
+    /// Move around with the keys. Left and right move the lit row's slider, or else the fact's.
+    pub fn key(&self, chosen: &mut usize, input: Input) -> Option<Act> {
         let count = self.rows().count();
-        if count == 0 {
-            return None;
-        }
-        *chosen = (*chosen).min(count - 1);
+        *chosen = (*chosen).min(count.saturating_sub(1));
+        let slide = |step: f32| {
+            let track = self.tracks().find(|t| t.row == Some(*chosen));
+            let track = track.or_else(|| self.tracks().find(|t| t.row.is_none()))?;
+            // Whole hundredths, so that small errors never add up.
+            let level = ((track.level + step) * 100.).round() / 100.;
+            Some(Act::Slid(track.row, level.clamp(0., 1.)))
+        };
         match input {
+            Input::Left => return slide(-STEP),
+            Input::Right => return slide(STEP),
+            Input::Char(c) if c != ' ' => {
+                let same = |k: char| k.to_lowercase().eq(c.to_lowercase());
+                let row = self.rows().position(|(_, row)| row.key.is_some_and(same));
+                let Some(row) = row else {
+                    return Some(Act::Letter(c));
+                };
+                *chosen = row;
+                return Some(Act::Picked(row));
+            }
+            _ if count == 0 => {}
             Input::Down | Input::Next => *chosen = (*chosen + 1) % count,
             Input::Up | Input::Back => *chosen = (*chosen + count - 1) % count,
-            Input::Enter | Input::Char(' ') => return Some(*chosen),
-            Input::Char(c) => {
-                let same = |k: char| k.to_lowercase().eq(c.to_lowercase());
-                if let Some(i) = self.rows().position(|(_, row)| row.key.is_some_and(same)) {
-                    *chosen = i;
-                    return Some(i);
-                }
-            }
+            Input::Enter | Input::Char(_) => return Some(Act::Picked(*chosen)),
             _ => {}
         }
         None
@@ -123,6 +220,9 @@ impl Panel {
 
 fn high(item: &Item) -> f32 {
     match item {
+        Item::Fact(fact) if fact.level.is_some() => 78.,
+        Item::Fact(_) => 56.,
+        Item::Heading(_) => 49.,
         Item::Row(_) => HIGH,
         Item::Line => 9.,
     }
@@ -155,9 +255,13 @@ mod tests {
             "round to the top"
         );
         assert_eq!((p.key(&mut at, Input::Up), at), (None, 1));
-        assert_eq!(p.key(&mut at, Input::Enter), Some(1));
-        assert_eq!((p.key(&mut at, Input::Char('L')), at), (Some(0), 0));
-        assert_eq!(p.key(&mut at, Input::Char('x')), None);
+        assert_eq!(p.key(&mut at, Input::Enter), Some(Act::Picked(1)));
+        assert_eq!(
+            (p.key(&mut at, Input::Char('L')), at),
+            (Some(Act::Picked(0)), 0)
+        );
+        assert_eq!(p.key(&mut at, Input::Char('x')), Some(Act::Letter('x')));
+        assert_eq!(p.key(&mut at, Input::Right), None, "there is no slider");
     }
 
     #[test]
@@ -170,5 +274,47 @@ mod tests {
         assert_eq!(p.row_at(20., top + HIGH + 9.), Some(1));
         assert_eq!(p.row_at(301., top), None);
         assert_eq!(p.row_at(20., p.size().1 - 5.), None, "the keys");
+    }
+
+    #[test]
+    fn sliders_move_with_keys_and_pointer() {
+        let row = |name: &str, level| {
+            Item::Row(Row {
+                level,
+                ..Row::new(' ', name, name.chars().next().unwrap())
+            })
+        };
+        let p = Panel {
+            items: vec![
+                Item::Fact(Fact {
+                    icon: ' ',
+                    large: "40%".into(),
+                    name: String::new(),
+                    note: String::new(),
+                    level: Some(0.4),
+                    dim: false,
+                }),
+                Item::Heading("Apps".into()),
+                row("Speakers", None),
+                row("Radio", Some(0.98)),
+            ],
+            ..panel()
+        };
+        let (mut first, mut second) = (0, 1);
+        let slid = |row, level| Some(Act::Slid(row, level));
+        assert_eq!(p.key(&mut first, Input::Right), slid(None, 0.45));
+        assert_eq!(p.key(&mut first, Input::Left), slid(None, 0.35));
+        assert_eq!(p.key(&mut second, Input::Right), slid(Some(1), 1.));
+
+        let tracks: Vec<_> = p.tracks().collect();
+        assert_eq!(tracks.len(), 2);
+        for t in tracks {
+            let middle = t.x + t.wide / 2.;
+            assert_eq!(p.track_at(middle, t.y), Some(t));
+            assert_eq!(t.at(middle), 0.5);
+            assert_eq!((t.at(-50.), t.at(900.)), (0., 1.));
+            assert_eq!(p.row_at(middle, t.y), t.row);
+            assert_eq!(p.track_at(middle, t.y + 20.), None);
+        }
     }
 }

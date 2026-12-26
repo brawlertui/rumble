@@ -12,7 +12,7 @@ The one plan for Rumble. A box is ticked when the thing works, or the decision i
 
 - [ ] A bar on every screen, which comes back when a screen is unplugged or sleeps
 - [ ] A pop-up that closes with Esc or a click outside, then returns you to what you were doing
-- [ ] Mouse and keyboard, including held-down keys
+- [x] Mouse and keyboard, including held-down keys
 - [ ] Sharp text and icons at any screen size
 - [ ] Panels with three sizes of text, sliders and small charts
 - [x] Backgrounds that can let a little of the desktop through, while words stay solid
