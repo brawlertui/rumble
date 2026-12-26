@@ -10,6 +10,8 @@ pub enum Size {
     Normal,
     /// The one fact a panel is about.
     Large,
+    /// The one fact in a panel that is about nothing else. Always bold.
+    Huge,
 }
 
 impl Size {
@@ -18,6 +20,7 @@ impl Size {
             Size::Small => 12.,
             Size::Normal => 14.,
             Size::Large => 34.,
+            Size::Huge => 48.,
         }
     }
 }
@@ -76,9 +79,49 @@ pub struct Bar {
     pub marked: bool,
 }
 
+/// A thin bar showing how much of something has gone, which can't be moved.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Meter {
+    pub name: String,
+    pub note: String,
+    /// From 0 to 1.
+    pub level: f32,
+}
+
+/// One month as a grid of days, with arrows under it that turn to another.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Month {
+    pub title: String,
+    /// What to call the numbers of the weeks, and then each day, in the order they are shown.
+    pub week: String,
+    pub names: [String; 7],
+    /// Always six, so that nothing jumps when the month changes.
+    pub weeks: [Week; 6],
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Week {
+    pub number: u8,
+    pub days: [Day; 7],
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Day {
+    pub number: u8,
+    /// Whether it belongs to this month, and not the one before or after.
+    pub inside: bool,
+    pub weekend: bool,
+    pub today: bool,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Item {
     Fact(Fact),
+    /// An icon and very large words, in the middle. Clicking them is `Act::Home`.
+    Banner(char, String),
+    Meter(Meter),
+    /// The arrow keys turn it, so a panel with one should have no rows.
+    Month(Box<Month>),
     /// A line, and small words saying what comes next.
     Heading(String),
     Chart(Chart),
@@ -96,6 +139,8 @@ pub struct Panel {
     pub items: Vec<Item>,
     /// The row that is lit when the panel opens.
     pub start: usize,
+    /// Open in the middle of the screen's top edge, and not at the right.
+    pub middle: bool,
 }
 
 /// What someone did in a panel. Rows count from 0 and leave out everything else.
@@ -104,6 +149,10 @@ pub enum Act {
     Picked(usize),
     /// A row's slider moved, or the fact's when there is no row. From 0 to 1.
     Slid(Option<usize>, f32),
+    /// Turn to the month this many along, or back.
+    Months(i32),
+    /// Go back to where the panel began, such as today.
+    Home,
     /// A letter that belongs to no row.
     Letter(char),
     /// Tab, for the panel after this one, and Shift+Tab, for the one before.
@@ -138,6 +187,21 @@ pub(crate) const LARGE: f32 = 40.;
 /// How tall a chart's tallest bar is.
 pub(crate) const TALL: f32 = 56.;
 const HEADING: f32 = 49.;
+pub(crate) const BANNER: f32 = 76.;
+pub(crate) const METER: f32 = 48.;
+/// A month: the week's number, a gap with a line down it, then the days.
+pub(crate) const NUMBER: f32 = 32.;
+pub(crate) const GUTTER: f32 = 18.;
+pub(crate) const DAY: (f32, f32) = (52., 34.);
+/// Between one day and the next, across and down.
+pub(crate) const APART: (f32, f32) = (2., 3.);
+pub(crate) const GRID: f32 = NUMBER + GUTTER + DAY.0 * 7. + APART.0 * 6.;
+/// How far down the names of the days start, and then the days.
+pub(crate) const NAMES: f32 = 18.;
+pub(crate) const DAYS: f32 = NAMES + 19.;
+/// Each of the arrows either side of the month's name, and how far down they are.
+pub(crate) const ARROW: f32 = 28.;
+pub(crate) const TURN: f32 = DAYS + (DAY.1 + APART.1) * 6. + 5.;
 
 pub(crate) const EDGE: f32 = 1.;
 pub(crate) const HEAD: f32 = 32.;
@@ -165,6 +229,40 @@ impl Panel {
     fn rows(&self) -> impl Iterator<Item = (f32, &Row)> {
         self.places().filter_map(|(y, item)| match item {
             Item::Row(row) => Some((y, row)),
+            _ => None,
+        })
+    }
+
+    /// The month, if there is one, and how far down it starts.
+    pub(crate) fn month(&self) -> Option<(f32, &Month)> {
+        self.places().find_map(|(y, item)| match item {
+            Item::Month(month) => Some((y, &**month)),
+            _ => None,
+        })
+    }
+
+    /// The left of a month, which is as wide as what goes with it.
+    pub(crate) fn grid(&self) -> f32 {
+        (self.width - GRID) / 2.
+    }
+
+    /// Where the arrows that turn a month start. Each is wider than what is drawn in it, so they
+    /// stick out a little to line up with the month's sides.
+    pub(crate) fn arrows(&self) -> [f32; 2] {
+        let out = (ARROW - 8.) / 2.;
+        [self.grid() - out, self.grid() + GRID + out - ARROW]
+    }
+
+    /// What clicking here would do, away from rows and sliders.
+    pub(crate) fn act_at(&self, x: f32, y: f32) -> Option<Act> {
+        self.places().find_map(|(top, item)| match item {
+            Item::Banner(..) => (y >= top && y < top + BANNER).then_some(Act::Home),
+            Item::Month(_) if y >= top + TURN && y < top + TURN + ARROW => self
+                .arrows()
+                .into_iter()
+                .zip([-1, 1])
+                .find(|(left, _)| x >= *left && x < left + ARROW)
+                .map(|(_, by)| Act::Months(by)),
             _ => None,
         })
     }
@@ -265,6 +363,16 @@ impl Panel {
             let level = ((track.level + step) * 100.).round() / 100.;
             Some(Act::Slid(track.row, level.clamp(0., 1.)))
         };
+        if self.month().is_some() {
+            match input {
+                Input::Left => return Some(Act::Months(-1)),
+                Input::Right => return Some(Act::Months(1)),
+                Input::Up => return Some(Act::Months(-12)),
+                Input::Down => return Some(Act::Months(12)),
+                Input::Enter | Input::Char(' ') => return Some(Act::Home),
+                _ => {}
+            }
+        }
         match input {
             Input::Left => return slide(-STEP),
             Input::Right => return slide(STEP),
@@ -295,6 +403,9 @@ fn high(item: &Item) -> f32 {
         Item::Fact(_) => 56.,
         Item::Heading(_) => HEADING,
         Item::Chart(_) => HEADING + TALL + 20.,
+        Item::Banner(..) => BANNER,
+        Item::Meter(_) => METER,
+        Item::Month(_) => TURN + ARROW + 6.,
         Item::Row(_) | Item::Info(..) => HIGH,
         Item::Line => 9.,
     }
@@ -314,7 +425,56 @@ mod tests {
                 Item::Row(Row::new(' ', "Restart", 'r')),
             ],
             start: 0,
+            middle: false,
         }
+    }
+
+    #[test]
+    fn a_month_turns_with_keys_and_clicks() {
+        let day = Day {
+            number: 1,
+            inside: true,
+            weekend: false,
+            today: false,
+        };
+        let week = Week {
+            number: 1,
+            days: [day; 7],
+        };
+        let p = Panel {
+            width: 560.,
+            items: vec![
+                Item::Banner(' ', "26 December".into()),
+                Item::Month(Box::new(Month {
+                    title: "December".into(),
+                    week: "W".into(),
+                    names: Default::default(),
+                    weeks: [week; 6],
+                })),
+            ],
+            ..panel()
+        };
+        for (input, act) in [
+            (Input::Left, Act::Months(-1)),
+            (Input::Right, Act::Months(1)),
+            (Input::Up, Act::Months(-12)),
+            (Input::Down, Act::Months(12)),
+            (Input::Enter, Act::Home),
+            (Input::Char('t'), Act::Letter('t')),
+            (Input::Next, Act::Next),
+        ] {
+            assert_eq!(p.key(&mut 0, input), Some(act));
+        }
+
+        let top = p.month().unwrap().0;
+        let y = top + TURN + ARROW / 2.;
+        let [left, right] = p.arrows().map(|x| x + ARROW / 2.);
+        assert_eq!(p.act_at(left, y), Some(Act::Months(-1)));
+        assert_eq!(p.act_at(right, y), Some(Act::Months(1)));
+        assert_eq!(p.act_at(280., y), None, "the month's name");
+        assert_eq!(p.act_at(280., top + DAYS + 5.), None, "a day");
+        assert_eq!(p.act_at(280., top - 5.), Some(Act::Home));
+        assert!(top + TURN + ARROW <= p.size().1 - EDGE, "it all fits");
     }
 
     #[test]
