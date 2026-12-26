@@ -1,5 +1,6 @@
 //! Pictures to choose from, over the desktop: the chosen one large, with the others as slanted
 //! slices beside it. Moving the mouse goes through them, and typing searches.
+//! Delete removes one that allows it, after asking.
 //!
 //! The look, and how the mouse moves through them, are from Omarchy: see the README.
 use crate::{Area, Canvas, Painter, Pen, Size, paint::mix, pictures::Pictures};
@@ -22,6 +23,7 @@ use s::{
 };
 use smithay_client_toolkit as s;
 use std::{
+    collections::HashSet,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -67,11 +69,29 @@ const SIDE: f32 = 40.;
 /// How far past halfway the mouse goes before the next one is chosen, so that it doesn't flicker.
 const STICK: f32 = 6.;
 
+/// The question before one is deleted, and its two buttons.
+const ASK: (f32, f32) = (520., 112.);
+const BUTTON: (f32, f32) = (96., 32.);
+/// Between the edge of the question and what is in it.
+const IN: f32 = 20.;
+const LINE: f32 = 22.;
+
 /// One thing to choose.
 #[derive(Clone, Debug, Default)]
 pub struct Choice {
     pub name: String,
     pub picture: Option<PathBuf>,
+    /// Whether the Delete key can remove it.
+    pub removable: bool,
+}
+
+/// What is asked or said over the pictures. Nothing else works until it is answered.
+#[derive(Clone, PartialEq, Debug)]
+enum Notice {
+    /// Whether to delete the chosen one, and whether the button that does is lit.
+    Ask(bool),
+    /// Why it couldn't be deleted.
+    Said(String),
 }
 
 /// Where the mouse was when it started to go through the pictures.
@@ -83,8 +103,8 @@ struct Drag {
     steps: (f32, f32),
 }
 
-/// Draws on top of the lit picture: given where it is, and which choice.
-type Over = dyn FnMut(&mut Pen, Area, usize);
+/// Deletes a choice, or says why it can't.
+type Remove = dyn FnMut(usize) -> Result<(), String>;
 
 /// What to do after a key or a click.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,6 +113,7 @@ enum Then {
     Draw,
     Close,
     Choose(usize),
+    Remove(usize),
 }
 
 struct Carousel {
@@ -103,6 +124,9 @@ struct Carousel {
     at: usize,
     typed: String,
     drag: Option<Drag>,
+    notice: Option<Notice>,
+    /// Those that have been deleted, as places in `choices`.
+    gone: HashSet<usize>,
 }
 
 impl Carousel {
@@ -113,6 +137,8 @@ impl Carousel {
             choices,
             typed: String::new(),
             drag: None,
+            notice: None,
+            gone: HashSet::new(),
         }
     }
 
@@ -142,7 +168,7 @@ impl Carousel {
         let asked = plain(&self.typed);
         let named: Vec<String> = self.choices.iter().map(|c| plain(&c.name)).collect();
         self.shown = (0..named.len())
-            .filter(|i| named[*i].contains(&asked))
+            .filter(|i| !self.gone.contains(i) && named[*i].contains(&asked))
             .collect();
         // One that starts with it is a better match than one that only holds it.
         let first = self
@@ -155,6 +181,19 @@ impl Carousel {
     }
 
     fn key(&mut self, input: Input) -> Then {
+        match &mut self.notice {
+            Some(Notice::Ask(delete)) => {
+                match input {
+                    Input::Left | Input::Right | Input::Next | Input::Back => *delete = !*delete,
+                    Input::Enter => return self.answer(),
+                    _ => return Then::Nothing,
+                }
+                return Then::Draw;
+            }
+            Some(Notice::Said(_)) if input == Input::Enter => return self.escape(),
+            Some(Notice::Said(_)) => return Then::Nothing,
+            None => {}
+        }
         match input {
             Input::Left | Input::Up | Input::Back => self.turn(-1),
             Input::Right | Input::Down | Input::Next => self.turn(1),
@@ -169,15 +208,80 @@ impl Carousel {
 
     /// Esc clears a search first, and then closes.
     fn escape(&mut self) -> Then {
-        if self.typed.is_empty() {
+        if self.notice.take().is_some() {
+            self.drag = None;
+            Then::Draw
+        } else if self.typed.is_empty() {
             Then::Close
         } else {
             self.search(String::clear)
         }
     }
 
+    /// Ask before deleting the chosen one. Keeping it is lit first.
+    fn delete(&mut self) -> Then {
+        let removable = self.chosen().is_some_and(|i| self.choices[i].removable);
+        if !removable || self.notice.is_some() {
+            return Then::Nothing;
+        }
+        self.notice = Some(Notice::Ask(false));
+        Then::Draw
+    }
+
+    fn answer(&mut self) -> Then {
+        self.drag = None;
+        match (self.notice.take(), self.chosen()) {
+            (Some(Notice::Ask(true)), Some(one)) => Then::Remove(one),
+            _ => Then::Draw,
+        }
+    }
+
+    /// It has been deleted, or it couldn't be. The one before it is chosen next.
+    fn removed(&mut self, one: usize, went: Result<(), String>) {
+        if let Err(why) = went {
+            self.notice = Some(Notice::Said(why));
+            return;
+        }
+        self.gone.insert(one);
+        if let Some(at) = self.shown.iter().position(|i| *i == one) {
+            self.shown.remove(at);
+            self.at = at.saturating_sub(1);
+        }
+    }
+
+    /// Where the question is, and its buttons to keep and to delete.
+    fn asking((wide, high): (f32, f32)) -> (Area, [Area; 2]) {
+        let area = Self::middle_box((wide, high), ASK.1);
+        let y = area.foot() - IN - BUTTON.1;
+        let delete = Area::new(area.right() - IN - BUTTON.0, y, BUTTON.0, BUTTON.1);
+        let keep = Area::new(delete.x - 8. - BUTTON.0, y, BUTTON.0, BUTTON.1);
+        (area, [keep, delete])
+    }
+
+    fn middle_box((wide, high): (f32, f32), tall: f32) -> Area {
+        let across = ASK.0.min(wide - 16.);
+        let (x, y) = ((wide - across) / 2., (high - tall) / 2.);
+        Area::new(x.round(), y.round(), across, tall)
+    }
+
     /// Level with the pictures a click takes the chosen one, and anywhere else it closes.
     fn click(&mut self, room: (f32, f32), x: f32, y: f32) -> Then {
+        match self.notice {
+            Some(Notice::Ask(_)) => {
+                let (area, buttons) = Self::asking(room);
+                if let Some(delete) = buttons.iter().position(|b| b.contains(x, y)) {
+                    self.notice = Some(Notice::Ask(delete == 1));
+                    return self.answer();
+                }
+                return if area.contains(x, y) {
+                    Then::Nothing
+                } else {
+                    self.escape()
+                };
+            }
+            Some(Notice::Said(_)) => return self.escape(),
+            None => {}
+        }
         let cards = self.cards(room);
         let Some((_, middle)) = cards.last() else {
             return Then::Close;
@@ -196,6 +300,9 @@ impl Carousel {
 
     /// The mouse moved. Each step along chooses the next picture.
     fn slide(&mut self, room: (f32, f32), x: f32, y: f32) -> Then {
+        if self.notice.is_some() {
+            return Then::Nothing;
+        }
         let level = self.cards(room).last().map(|(_, a)| (a.y, a.foot()));
         let Some((top, foot)) = level else {
             return Then::Nothing;
@@ -289,7 +396,6 @@ impl Carousel {
         room: (f32, f32),
         scale: f32,
         to: &mut Canvas,
-        over: &mut dyn FnMut(&mut Pen, Area, usize),
     ) {
         to.bytes.fill(0);
         let cards = self.cards(room);
@@ -301,7 +407,11 @@ impl Carousel {
         };
         let Some((_, middle)) = cards.last() else {
             let y = (room.1 / 2. - 20.).round();
-            let words = format!("Nothing called “{}”", self.typed);
+            let words = if self.typed.is_empty() {
+                "Nothing to choose from".into()
+            } else {
+                format!("Nothing called “{}”", self.typed)
+            };
             pen.outlined(0., y, room.0, 40., &words, Size::Title, theme.text);
             return;
         };
@@ -352,9 +462,6 @@ impl Carousel {
                     theme.quiet,
                 );
             }
-            if live {
-                over(&mut pen, *area, self.shown[self.at]);
-            }
         }
         let y = middle.foot() + 16.;
         let name = &self.at(0).name;
@@ -369,6 +476,45 @@ impl Carousel {
                 Size::Normal,
                 theme.text,
             );
+        }
+        match &self.notice {
+            Some(Notice::Ask(delete)) => {
+                let (area, buttons) = Self::asking(room);
+                pen.notice(area);
+                let words = format!("Delete {name}?");
+                pen.words(
+                    area.x + IN,
+                    area.y + 16.,
+                    LINE,
+                    &words,
+                    Size::Normal,
+                    theme.text,
+                );
+                for (button, words, lit) in [
+                    (buttons[0], "Keep", !delete),
+                    (buttons[1], "Delete", *delete),
+                ] {
+                    let (back, ink) = if lit {
+                        (theme.accent, theme.on_accent)
+                    } else {
+                        (theme.raised, theme.text)
+                    };
+                    pen.block(button, back);
+                    let Area { x, y, wide, high } = button;
+                    pen.middle(x, y, wide, high, words, Size::Normal, ink);
+                }
+            }
+            Some(Notice::Said(why)) => {
+                let across = Self::middle_box(room, 0.).wide - IN * 2.;
+                let lines = pen.lines(why, across);
+                let area = Self::middle_box(room, lines.len() as f32 * LINE + IN * 2.);
+                pen.notice(area);
+                for (n, line) in lines.iter().enumerate() {
+                    let y = area.y + IN + n as f32 * LINE;
+                    pen.words(area.x + IN, y, LINE, line, Size::Normal, theme.text);
+                }
+            }
+            None => {}
         }
     }
 }
@@ -390,6 +536,15 @@ struct Slant<'a> {
 }
 
 impl Canvas<'_> {
+    /// Fade everything towards one colour.
+    fn wash(&mut self, [r, g, b]: [u8; 3]) {
+        for dot in self.bytes.as_chunks_mut::<4>().0 {
+            for (old, new) in dot.iter_mut().zip([b, g, r, 255]) {
+                *old = ((u32::from(*old) * 96 + u32::from(new) * 160) >> 8) as u8;
+            }
+        }
+    }
+
     fn slant(&mut self, s: &Slant) {
         let (wide, high) = (s.size.0 as f32, s.size.1 as f32);
         let dim = (s.dim * 256.) as u32;
@@ -448,6 +603,32 @@ fn blend(from: u8, to: u8, part: f32) -> u8 {
 }
 
 impl Pen<'_, '_> {
+    /// An empty box with a line round it. What is behind it fades.
+    fn notice(&mut self, a: Area) {
+        let shade = self.theme.window;
+        self.to.wash(mix(shade, shade, 0.));
+        let line = Area::new(a.x - 1., a.y - 1., a.wide + 2., a.high + 2.);
+        self.block(line, self.theme.accent);
+        self.block(a, shade);
+    }
+
+    /// Words cut into lines that are no wider than this.
+    fn lines(&mut self, words: &str, wide: f32) -> Vec<String> {
+        let mut lines = vec![String::new()];
+        for word in words.split_whitespace() {
+            let line = lines.last_mut().unwrap();
+            let longer = format!("{line} {word}");
+            if line.is_empty() {
+                *line = word.into();
+            } else if self.wide(&longer, Size::Normal) <= wide {
+                *line = longer;
+            } else {
+                lines.push(word.into());
+            }
+        }
+        lines
+    }
+
     /// Words in the middle of a space.
     #[allow(clippy::too_many_arguments)]
     fn middle(
@@ -520,21 +701,21 @@ struct Client {
     pictures: Pictures,
     painter: Painter,
     theme: Theme,
-    over: Box<Over>,
+    remove: Box<Remove>,
 }
 
 /// Show these over the desktop, starting at `chosen`, until one is picked or it is closed.
 ///
 /// `kept` is a folder for small copies of the pictures, so that they show at once next time.
-/// `over` can draw anything on top of the chosen picture, in the colours of `pen.theme`. It gets the
-/// picture's place, and which choice it is. For nothing, use `|_, _, _| {}`.
+/// `remove` deletes a choice that is `removable`, once they have said yes, or says why it can't. The
+/// others keep their numbers. If none are removable, use `|_| Ok(())`.
 pub fn carousel(
     theme: Theme,
     painter: Painter,
     choices: Vec<Choice>,
     chosen: usize,
     kept: Option<PathBuf>,
-    over: impl FnMut(&mut Pen, Area, usize) + 'static,
+    remove: impl FnMut(usize) -> Result<(), String> + 'static,
 ) -> Result<Option<usize>, Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Client>(&conn)?;
@@ -586,7 +767,7 @@ pub fn carousel(
         pictures: Pictures::new(kept)?,
         painter,
         theme,
-        over: Box::new(over),
+        remove: Box::new(remove),
     };
     loop {
         queue.dispatch_pending(&mut client)?;
@@ -637,6 +818,11 @@ impl Client {
             Then::Draw => self.stale = true,
             Then::Close => self.end = Some(None),
             Then::Choose(one) => self.end = Some(Some(one)),
+            Then::Remove(one) => {
+                let went = (self.remove)(one);
+                self.view.removed(one, went);
+                self.stale = true;
+            }
         }
     }
 
@@ -678,7 +864,6 @@ impl Client {
             room,
             self.scale,
             &mut to,
-            &mut *self.over,
         );
         let surface = self.layer.wl_surface();
         if let Some((_, view)) = &self.exact {
@@ -741,6 +926,7 @@ impl PointerHandler for Client {
                     self.view.slide(room, x, y)
                 }
                 PointerEventKind::Press { button: 0x110, .. } => self.view.click(room, x, y),
+                PointerEventKind::Axis { .. } if self.view.notice.is_some() => Then::Nothing,
                 PointerEventKind::Axis {
                     vertical,
                     horizontal,
@@ -771,6 +957,10 @@ impl KeyboardHandler for Client {
         let input = match key.keysym {
             Keysym::Escape => {
                 let then = self.view.escape();
+                return self.then(then);
+            }
+            Keysym::Delete | Keysym::KP_Delete => {
+                let then = self.view.delete();
                 return self.then(then);
             }
             Keysym::Up => Input::Up,
@@ -1027,6 +1217,45 @@ mod tests {
     }
 
     #[test]
+    fn deleting_one_asks_first() {
+        let mut c = some(&["a", "b", "ab"]);
+        assert_eq!(c.delete(), Then::Nothing, "it can't be removed");
+        c.choices[1].removable = true;
+        c.at = 1;
+        // Enter keeps it, unless Delete is lit, and so does Esc.
+        assert_eq!(c.delete(), Then::Draw);
+        assert_eq!(c.key(Input::Char('x')), Then::Nothing);
+        assert_eq!(c.slide(ROOM, 300., 500.), Then::Nothing);
+        assert_eq!(c.key(Input::Enter), Then::Draw);
+        c.delete();
+        assert_eq!(c.escape(), Then::Draw);
+        assert_eq!((c.notice.clone(), c.shown.len()), (None, 3));
+        // The buttons work, and a click outside keeps it.
+        let (_, [keep, delete]) = Carousel::asking(ROOM);
+        for (x, y, then) in [
+            (keep.x + 5., keep.y + 5., Then::Draw),
+            (5., 5., Then::Draw),
+            (delete.x + 5., delete.y + 5., Then::Remove(1)),
+        ] {
+            c.delete();
+            assert_eq!(c.click(ROOM, x, y), then);
+            assert_eq!(c.notice, None);
+        }
+        // If it can't be, it says why and nothing has changed.
+        c.removed(1, Err("in use".into()));
+        assert_eq!(c.key(Input::Enter), Then::Draw);
+        assert_eq!((c.chosen(), c.shown.len()), (Some(1), 3));
+        c.delete();
+        c.key(Input::Right);
+        assert_eq!(c.key(Input::Enter), Then::Remove(1));
+        c.removed(1, Ok(()));
+        assert_eq!(c.chosen(), Some(0), "the one before it");
+        c.key(Input::Char('b'));
+        assert_eq!(c.shown, [2], "a search doesn't bring it back");
+        assert_eq!(c.key(Input::Enter), Then::Choose(2));
+    }
+
+    #[test]
     fn everything_fits_on_any_screen() {
         let mut c = some(&["a", "b", "c", "d", "e", "f"]);
         c.at = 2;
@@ -1051,11 +1280,15 @@ mod tests {
     fn it_draws_at_any_scale() {
         let mut painter = Painter::new("JetBrains Mono", 14., &[]);
         let mut pictures = Pictures::new(None).unwrap();
-        for scale in [1., 1.25, 1.5, 2.] {
+        let long = "there is something of yours in it, so move that out first. ".repeat(3);
+        let notices = [None, Some(Notice::Ask(true)), Some(Notice::Said(long))];
+        for (scale, notice) in [1., 1.25, 1.5, 2.].into_iter().zip(notices.iter().cycle()) {
             for typed in ["", "a", "zz"] {
                 let mut c = some(&["a", "ab", "c", "d"]);
                 c.choices[1].picture = Some("/nowhere.png".into());
                 c.search(|t| t.push_str(typed));
+                c.notice = notice.clone().filter(|_| c.chosen().is_some());
+                let washed = c.notice.is_some();
                 let (width, height) = ((1280. * scale) as u32, (720. * scale) as u32);
                 let mut bytes = vec![9; (width * height * 4) as usize];
                 let mut to = Canvas {
@@ -1064,7 +1297,6 @@ mod tests {
                     height,
                 };
                 let room = (1280., 720.);
-                let mut drawn = None;
                 c.draw(
                     &mut painter,
                     &mut pictures,
@@ -1072,18 +1304,15 @@ mod tests {
                     room,
                     scale,
                     &mut to,
-                    &mut |_, area, one| drawn = Some((area, one)),
                 );
-                // Asked once, for the chosen one, and never when there is none.
                 let live = c.cards(room).last().map(|(_, area)| *area);
-                assert_eq!(drawn, live.zip(c.chosen()));
                 // The desktop shows round it, and the picture leans.
                 let solid = |x: f32, y: f32| {
                     let at = (y * scale) as usize * width as usize + (x * scale) as usize;
                     bytes[at * 4 + 3]
                 };
-                assert_eq!(solid(2., 2.), 0);
-                if let Some(a) = live {
+                assert_eq!(solid(2., 2.) > 0, washed);
+                if let Some(a) = live.filter(|_| !washed) {
                     assert_eq!(solid(a.x + a.wide / 2., a.y + a.high / 2.), 255);
                     assert_eq!(solid(a.right() - 2., a.foot() - 2.), 0);
                 }
