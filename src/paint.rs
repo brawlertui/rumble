@@ -1,5 +1,8 @@
 //! Turns a grid of characters into pixels.
-use crate::panel::{Chart, EDGE, HEAD, HIGH, Item, LARGE, Panel, SIDE, Size, TALL};
+use crate::panel::{
+    APART, ARROW, BANNER, Chart, DAY, DAYS, EDGE, GRID, GUTTER, HEAD, HIGH, Item, LARGE, METER,
+    Meter, Month, NAMES, NUMBER, Panel, SIDE, Size, TALL, TURN,
+};
 use cosmic_text::{
     Attrs, Buffer as Text, Color as Ink, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
@@ -209,11 +212,26 @@ impl Painter {
         size: Size,
         ink: Color,
         scale: f32,
+        at: (f32, f32, f32),
+        to: Option<&mut Canvas>,
+    ) -> f32 {
+        self.heavy(words, size, size == Size::Huge, ink, scale, at, to)
+    }
+
+    /// The same, in bold if asked for.
+    #[allow(clippy::too_many_arguments)]
+    fn heavy(
+        &mut self,
+        words: &str,
+        size: Size,
+        bold: bool,
+        ink: Color,
+        scale: f32,
         (x, y, high): (f32, f32, f32),
         to: Option<&mut Canvas>,
     ) -> f32 {
         let high = (high * scale).round();
-        let mut text = self.shape(words, false, size.pixels() * scale, high);
+        let mut text = self.shape(words, bold, size.pixels() * scale, high);
         let wide = text.layout_runs().map(|r| r.line_w).fold(0., f32::max) / scale;
         if let Some(to) = to {
             let (left, top) = ((x * scale).round() as i32, (y * scale).round() as i32);
@@ -298,6 +316,124 @@ impl Painter {
                 };
                 to.block(x, bottom + real(2.), long, real(1.).max(1), text);
             }
+        }
+    }
+
+    /// An icon and very large words, side by side in the middle.
+    fn banner(
+        &mut self,
+        (icon, words): (char, &str),
+        wide: f32,
+        y: f32,
+        t: &Theme,
+        s: f32,
+        to: &mut Canvas,
+    ) {
+        let (side, gap) = (44., 20.);
+        let words = self.fit(words, Size::Huge, s, wide - SIDE * 2. - side - gap);
+        let w = self.words(&words, Size::Huge, t.text, s, (0., 0., BANNER), None);
+        let x = (wide - side - gap - w) / 2.;
+        let at = (x, y + (BANNER - side) / 2.);
+        self.picture(icon, side, t.text, s, at, to);
+        let at = (x + side + gap, y, BANNER);
+        self.words(&words, Size::Huge, t.text, s, at, Some(to));
+    }
+
+    /// As wide as a month, so that it can sit over one.
+    fn meter(&mut self, meter: &Meter, x: f32, y: f32, t: &Theme, s: f32, to: &mut Canvas) {
+        let real = |n: f32| (n * s).round() as u32;
+        let at = (x, y, METER);
+        let name = self.words(&meter.name, Size::Small, t.quiet, s, at, Some(to));
+        let note = self.words(&meter.note, Size::Small, t.text, s, at, None);
+        let at = (x + GRID - note, y, METER);
+        self.words(&meter.note, Size::Small, t.text, s, at, Some(to));
+        let (left, long) = (x + name + 12., GRID - name - note - 24.);
+        let (top, high) = (real(y + METER / 2. - 3.), real(6.));
+        for (part, c) in [(1., t.edge), (meter.level.clamp(0., 1.), t.accent)] {
+            let end = real(left + long * part);
+            to.block(real(left), top, end - real(left), high, rgb(c, c));
+        }
+    }
+
+    fn month(&mut self, panel: &Panel, month: &Month, y: f32, t: &Theme, s: f32, to: &mut Canvas) {
+        let real = |n: f32| (n * s).round() as u32;
+        let thin = real(1.).max(1);
+        let left = panel.grid();
+        let [r, g, b] = mix(t.window, t.quiet, 0.6);
+        let faint = Color::Rgb(r, g, b);
+        let mut middle = |words: &str,
+                          size,
+                          bold,
+                          ink,
+                          (x, y, wide, high): (f32, f32, f32, f32),
+                          to: &mut Canvas| {
+            let w = self.heavy(words, size, bold, ink, s, (0., 0., high), None);
+            let at = (x + (wide - w) / 2., y, high);
+            self.heavy(words, size, bold, ink, s, at, Some(to));
+        };
+
+        let day_x = |i: usize| left + NUMBER + GUTTER + i as f32 * (DAY.0 + APART.0);
+        let place = (left, y + NAMES, NUMBER, 16.);
+        middle(&month.week, Size::Small, false, faint, place, to);
+        for (i, name) in month.names.iter().enumerate() {
+            let place = (day_x(i), y + NAMES, DAY.0, 16.);
+            middle(name, Size::Small, false, t.quiet, place, to);
+        }
+        let end = y + TURN - 5. - APART.1;
+        let x = real(left + NUMBER + GUTTER / 2.);
+        to.block(
+            x,
+            real(y + DAYS),
+            thin,
+            real(end) - real(y + DAYS),
+            rgb(t.edge, t.edge),
+        );
+
+        for (i, week) in month.weeks.iter().enumerate() {
+            let y = y + DAYS + i as f32 * (DAY.1 + APART.1);
+            let place = (left, y, NUMBER, DAY.1);
+            middle(
+                &week.number.to_string(),
+                Size::Small,
+                false,
+                faint,
+                place,
+                to,
+            );
+            for (i, day) in week.days.iter().enumerate() {
+                let x = day_x(i);
+                if day.today {
+                    // Outlined, as nothing here is chosen.
+                    let (l, top, r, b) = (real(x), real(y), real(x + DAY.0), real(y + DAY.1));
+                    let c = rgb(t.accent, t.accent);
+                    to.block(l, top, r - l, thin, c);
+                    to.block(l, b - thin, r - l, thin, c);
+                    to.block(l, top, thin, b - top, c);
+                    to.block(r - thin, top, thin, b - top, c);
+                }
+                let ink = match day {
+                    d if !d.inside => faint,
+                    d if d.weekend && !d.today => t.quiet,
+                    _ => t.text,
+                };
+                let place = (x, y, DAY.0, DAY.1);
+                middle(
+                    &day.number.to_string(),
+                    Size::Normal,
+                    day.today,
+                    ink,
+                    place,
+                    to,
+                );
+            }
+        }
+
+        let title = month.title.to_uppercase();
+        let place = (left, y + TURN, GRID, ARROW);
+        middle(&title, Size::Normal, false, t.quiet, place, to);
+        for (words, x) in ["‹", "›"].into_iter().zip(panel.arrows()) {
+            let place = (x, y + TURN, ARROW, ARROW);
+            middle(words, Size::Normal, false, t.text, place, to);
         }
     }
 
@@ -439,6 +575,18 @@ impl Painter {
                     if let Item::Chart(chart) = item {
                         self.chart(chart, wide, y, t, scale, to);
                     }
+                    continue;
+                }
+                Item::Banner(icon, words) => {
+                    self.banner((*icon, words), wide, y, t, scale, to);
+                    continue;
+                }
+                Item::Meter(meter) => {
+                    self.meter(meter, panel.grid(), y, t, scale, to);
+                    continue;
+                }
+                Item::Month(month) => {
+                    self.month(panel, month, y, t, scale, to);
                     continue;
                 }
                 Item::Info(name, note) => {
@@ -670,6 +818,7 @@ mod tests {
             title: "Title".into(),
             start: 0,
             width: 200.,
+            middle: false,
             items: ["One", "Two"]
                 .map(|name| Item::Row(crate::Row::new(' ', name, 'x')))
                 .into(),
@@ -720,6 +869,7 @@ mod tests {
             title: "Title".into(),
             start: 0,
             width: 200.,
+            middle: false,
             items: ["One", "Two", "Three", "Four"]
                 .map(|name| Item::Row(crate::Row::new(' ', name, 'x')))
                 .into(),

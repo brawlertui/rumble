@@ -22,11 +22,13 @@ cd rumble
 cargo run --example bar
 ```
 
-Click an icon to open its panel. Tab moves to the next one, and Esc closes it. Ctrl+C in the terminal stops the bar.
+Click an icon or the clock to open its panel. Tab moves to the next one, and Esc closes it. Ctrl+C in the terminal stops the bar.
 
 ## Thanks
 
 Built with [Smithay's client toolkit](https://github.com/Smithay/client-toolkit), [cosmic-text](https://github.com/pop-os/cosmic-text) and [resvg](https://github.com/linebender/resvg). The example's icons are from [Lucide](https://lucide.dev), under [its own licence](examples/bar/icons/LICENSE).
+
+The calendar's layout is based on the one in [Omarchy](https://github.com/basecamp/omarchy).
 
 Part of [Jupiter Mission](https://github.com/jupitermission).
 

@@ -2,8 +2,11 @@
 //!
 //! Show it: `cargo run --example bar`
 //! Or draw it into picture files, with no desktop: `cargo run --example bar -- FOLDER SCALE`
+use chrono::{Datelike, Local, Months, NaiveDate, TimeDelta};
 use gristle::{Buffer, Memory, Rect, Style, Theme, Ui, frame};
-use rumble::{Act, App, BAR, Canvas, Chart, Fact, Item, Painter, Panel, Row, icon};
+use rumble::{
+    Act, App, BAR, Canvas, Chart, Day, Fact, Item, Meter, Month, Painter, Panel, Row, Week, icon,
+};
 use std::time::Duration;
 
 macro_rules! icons {
@@ -38,7 +41,8 @@ fn painter() -> Painter {
         "folder-open",
         "message-square",
         "download",
-        "eject"
+        "eject",
+        "calendar"
     ];
     Painter::new("JetBrains Mono", 14., &icons).solid(0.95)
 }
@@ -70,9 +74,11 @@ const FOLDER: char = icon(23);
 const MESSAGE: char = icon(24);
 const DOWNLOAD: char = icon(25);
 const EJECT: char = icon(26);
+const CALENDAR: char = icon(27);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
+    Calendar,
     Usb,
     Notices,
     Battery,
@@ -143,6 +149,9 @@ const OUTPUTS: [(char, &str); 2] = [
 
 struct Bar {
     clock: String,
+    today: NaiveDate,
+    /// The first day of the month that the calendar shows.
+    month: NaiveDate,
     space: usize,
     open: Option<Open>,
     sound: Voice,
@@ -168,6 +177,8 @@ impl Default for Bar {
     fn default() -> Self {
         Self {
             clock: String::new(),
+            today: Local::now().date_naive(),
+            month: first_day(Local::now().date_naive()),
             space: 0,
             open: None,
             sound: voice(SOUND, "", 0.4),
@@ -204,6 +215,10 @@ fn device(icon: char, name: &'static str, battery: i32, connected: bool) -> Devi
         battery,
         connected,
     }
+}
+
+fn first_day(day: NaiveDate) -> NaiveDate {
+    day.with_day(1).unwrap_or(day)
 }
 
 fn row(icon: char, name: &str, note: &str) -> Item {
@@ -287,7 +302,11 @@ impl App for Bar {
             width: wide,
             ..all
         };
-        ui.text(clock, &self.clock, t.text);
+        let on = self.open == Some(Open::Calendar);
+        if ui.tab(clock, &self.clock, on) {
+            self.show((!on).then_some(Open::Calendar));
+        }
+        ui.buf.set_style(clock, Style::new().fg(t.text));
         if x < 16 + 10 || x + wide + 10 > right {
             return;
         }
@@ -326,6 +345,7 @@ impl App for Bar {
         };
         match (open, picked) {
             (Open::Sound, _) => self.act_on_sound(act),
+            (Open::Calendar, _) => self.act_on_calendar(act),
             (Open::Display, None) => {
                 if let Act::Slid(_, level) = act {
                     // Never so dark that nobody could find their way back.
@@ -354,7 +374,12 @@ impl App for Bar {
     }
 
     fn tick(&mut self) -> Duration {
-        let now = chrono::Local::now();
+        let now = Local::now();
+        let today = now.date_naive();
+        if self.month == first_day(self.today) {
+            self.month = first_day(today);
+        }
+        self.today = today;
         self.clock = now.format("%a %-d %b  %H:%M").to_string();
         // Never far behind after the laptop wakes up, and right on the minute otherwise.
         let left = 60 - u64::from(chrono::Timelike::second(&now)).min(59);
@@ -375,12 +400,14 @@ impl Bar {
         if self.ejected {
             self.drive = false;
         }
+        self.month = first_day(self.today);
         self.open = open;
     }
 
-    /// Open the panel this many icons along, and round again at the end.
+    /// Open the panel this many along, starting with the clock's, and round again at the end.
     fn step(&mut self, by: isize) {
-        let all: Vec<_> = self.icons().map(|(_, opens)| opens).collect();
+        let icons = self.icons().map(|(_, opens)| opens);
+        let all: Vec<_> = std::iter::once(Open::Calendar).chain(icons).collect();
         if let Some(at) = all.iter().position(|opens| Some(*opens) == self.open) {
             let at = (at as isize + by).rem_euclid(all.len() as isize);
             self.show(Some(all[at as usize]));
@@ -389,6 +416,7 @@ impl Bar {
 
     fn panel_for(&self, open: Open) -> Panel {
         match open {
+            Open::Calendar => self.calendar_panel(),
             Open::Usb => self.usb_panel(),
             Open::Notices => self.notices_panel(),
             Open::Battery => self.battery_panel(),
@@ -397,6 +425,62 @@ impl Bar {
             Open::Wifi => self.wifi_panel(),
             Open::Bluetooth => self.bluetooth_panel(),
             Open::Power => power(),
+        }
+    }
+
+    fn act_on_calendar(&mut self, act: Act) {
+        let month = self.month;
+        // Nothing past the ends of the calendar, which are a very long way off.
+        self.month = match act {
+            Act::Months(by) if by < 0 => month.checked_sub_months(Months::new(by.unsigned_abs())),
+            Act::Months(by) => month.checked_add_months(Months::new(by.unsigned_abs())),
+            Act::Home | Act::Letter('t' | 'T') => Some(first_day(self.today)),
+            _ => None,
+        }
+        .unwrap_or(month);
+    }
+
+    fn calendar_panel(&self) -> Panel {
+        let (month, today) = (self.month, self.today);
+        let year_end = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today);
+        let gone = today.ordinal0() as f32 / year_end.ordinal() as f32;
+        // Weeks start on a Monday, and the first one has the 1st in it.
+        let before = month.weekday().num_days_from_monday();
+        let day = |at: u32| {
+            let day = month + TimeDelta::days(i64::from(at) - i64::from(before));
+            Day {
+                number: day.day() as u8,
+                inside: (day.year(), day.month()) == (month.year(), month.month()),
+                weekend: at % 7 >= 5,
+                today: day == today,
+            }
+        };
+        let weeks = std::array::from_fn(|week| {
+            let first = week as u32 * 7;
+            let monday = month + TimeDelta::days(i64::from(first) - i64::from(before));
+            Week {
+                number: monday.iso_week().week() as u8,
+                days: std::array::from_fn(|i| day(first + i as u32)),
+            }
+        });
+        let items = vec![
+            Item::Banner(CALENDAR, today.format("%-d %B").to_string()),
+            Item::Meter(Meter {
+                name: today.year().to_string(),
+                note: format!("{:.0}%", gone * 100.),
+                level: gone,
+            }),
+            Item::Month(Box::new(Month {
+                title: month.format("%B %Y").to_string(),
+                week: "W".into(),
+                names: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map(String::from),
+                weeks,
+            })),
+        ];
+        Panel {
+            width: 560.,
+            middle: true,
+            ..panel("Calendar", 0, items)
         }
     }
 
@@ -573,6 +657,7 @@ impl Bar {
             start: self.output,
             width: 412.,
             items,
+            middle: false,
         }
     }
 }
@@ -637,6 +722,7 @@ fn panel(title: &str, start: usize, items: Vec<Item>) -> Panel {
         width: 412.,
         items,
         start,
+        middle: false,
     }
 }
 
@@ -645,6 +731,7 @@ fn power() -> Panel {
         title: "Power".into(),
         start: 0,
         width: 300.,
+        middle: false,
         items: vec![
             Item::Row(Row::new(LOCK, "Lock", 'l')),
             Item::Row(Row::new(SLEEP, "Sleep", 's')),
@@ -684,6 +771,7 @@ fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
     save(&format!("{folder}/bar-{scale}.ppm"), width, height, &bytes)?;
     // The last one is as it would be on a short screen, scrolled part of the way.
     for (name, panel, short, from) in [
+        ("calendar", app.panel_for(Open::Calendar), 0., 0.),
         ("usb", app.panel_for(Open::Usb), 0., 0.),
         ("notifications", app.panel_for(Open::Notices), 0., 0.),
         ("battery", app.panel_for(Open::Battery), 0., 0.),

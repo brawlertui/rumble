@@ -97,6 +97,8 @@ struct Client {
     held: bool,
     /// The panel's slider being dragged: a row's, or the fact's.
     slider: Option<Option<usize>>,
+    /// How far a wheel or touchpad has gone towards the next month.
+    turned: f32,
     /// A key being held down, and when it next counts as pressed again.
     again: Option<(u32, Input, Instant)>,
     /// How long a key is held before it repeats, and the time between repeats.
@@ -136,6 +138,7 @@ pub fn run(
         keyboard: None,
         held: false,
         slider: None,
+        turned: 0.,
         again: None,
         repeat: None,
         last: None,
@@ -201,7 +204,12 @@ impl Client {
         if let Some(size) = popup {
             asked = self.popup_size(size, scale, &screen);
             let (w, h) = asked;
-            layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+            // Held by the top edge alone, it sits in the middle.
+            let side = match self.app.panel() {
+                Some(panel) if panel.middle => Anchor::empty(),
+                _ => Anchor::RIGHT,
+            };
+            layer.set_anchor(Anchor::TOP | side);
             layer.set_margin(SPACE, SPACE, 0, 0);
             layer.set_size(w, h);
             layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
@@ -561,6 +569,14 @@ impl PointerHandler for Client {
                         if let Some(row) = under.and_then(|y| panel.row_at(x, y)) {
                             w.chosen = row;
                         }
+                    } else if panel.month().is_some() {
+                        // One month for each click of a wheel, or as far on a touchpad.
+                        self.turned += vertical.absolute as f32 / 15.;
+                        let months = self.turned.trunc();
+                        self.turned -= months;
+                        if months != 0. {
+                            self.app.act(Act::Months(months as i32));
+                        }
                     } else if let Some(track) = panel.track_at(x, y) {
                         // One click of a wheel is 15. A touchpad sends many smaller numbers.
                         let level = track.level - vertical.absolute as f32 / 15. * STEP;
@@ -596,6 +612,8 @@ impl PointerHandler for Client {
                     if press {
                         self.app.act(Act::Picked(row));
                     }
+                } else if press && let Some(act) = under.and_then(|y| panel.act_at(x, y)) {
+                    self.app.act(act);
                 }
                 continue;
             }
