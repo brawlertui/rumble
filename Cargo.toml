@@ -8,9 +8,11 @@ license = "MIT"
 publish = false
 
 [dependencies]
-# Until Gristle has a release, keep the two folders side by side.
-gristle = { path = "../gristle", default-features = false }
+# Until Gristle has a release, this names the exact version to use.
+gristle = { git = "https://github.com/jupitermission/gristle", rev = "1f0740d8f15fbec05ff87b6d9c6c710f7cd8c601", default-features = false }
 cosmic-text = "=0.19.0"
+# Only for the carousel. JPEG, PNG and WebP are what wallpapers come as.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 resvg = { version = "0.45", default-features = false }
 smithay-client-toolkit = "=0.19.2"
 wayland-client = "0.31"
@@ -20,4 +22,4 @@ rustix = { version = "1", features = ["event"] }
 [dev-dependencies]
 chrono = "0.4"
 # So that an example can open in a terminal too.
-gristle = { path = "../gristle" }
+gristle = { git = "https://github.com/jupitermission/gristle", rev = "1f0740d8f15fbec05ff87b6d9c6c710f7cd8c601" }

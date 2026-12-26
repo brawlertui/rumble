@@ -2,12 +2,15 @@
 #[cfg(test)]
 extern crate self as rumble;
 
+mod carousel;
 mod desktop;
 mod look;
 mod paint;
 mod panel;
+mod pictures;
 mod typing;
 mod window;
+pub use carousel::{Choice, carousel};
 pub use desktop::run;
 pub use look::{Area, Hud, Look, Pen, Plain};
 pub use paint::{Canvas, Cells, Painter, icon};
