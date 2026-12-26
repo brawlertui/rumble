@@ -91,6 +91,19 @@ impl Drop for Window {
     }
 }
 
+/// An invisible sheet behind app windows, so a click on empty wallpaper closes the pop-up.
+struct Backdrop {
+    layer: LayerSurface,
+    screen: WlOutput,
+    view: WpViewport,
+}
+
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        self.view.destroy();
+    }
+}
+
 pub(crate) struct Client {
     globals: RegistryState,
     outputs: OutputState,
@@ -118,6 +131,7 @@ pub(crate) struct Client {
     /// The screen last clicked on, where a pop-up belongs.
     last: Option<WlOutput>,
     windows: Vec<Window>,
+    backdrops: Vec<Backdrop>,
     painter: Painter,
     theme: Theme,
     app: Box<dyn App>,
@@ -157,6 +171,7 @@ pub fn run(
         repeat: None,
         last: None,
         windows: Vec::new(),
+        backdrops: Vec::new(),
         painter,
         theme,
         app: Box::new(app),
@@ -330,6 +345,40 @@ impl Client {
                 .or(self.windows.first());
             if let Some((screen, scale)) = bar.map(|w| (w.screen.clone(), w.scale)) {
                 self.add(q, screen, want, scale);
+            }
+        }
+        if want.is_none() {
+            self.backdrops.clear();
+        } else if let Some((_, views)) = self.exact.as_ref() {
+            let screens: Vec<_> = self
+                .windows
+                .iter()
+                .filter(|w| w.popup.is_none())
+                .map(|w| w.screen.clone())
+                .collect();
+            for screen in screens {
+                if self.backdrops.iter().any(|b| b.screen == screen) {
+                    continue;
+                }
+                let surface = self.compositor.create_surface(q);
+                let view = views.get_viewport(&surface, q, ());
+                let layer = self.layers.create_layer_surface(
+                    q,
+                    surface,
+                    Layer::Bottom,
+                    Some("rumble-backdrop"),
+                    Some(&screen),
+                );
+                layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                layer.set_size(0, 0);
+                layer.set_exclusive_zone(0);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                layer.commit();
+                self.backdrops.push(Backdrop {
+                    layer,
+                    screen,
+                    view,
+                });
             }
         }
     }
@@ -608,6 +657,7 @@ impl LayerShellHandler for Client {
             self.app.close();
         }
         self.windows.retain(|w| w.layer != *layer);
+        self.backdrops.retain(|b| b.layer != *layer);
     }
     fn configure(
         &mut self,
@@ -617,6 +667,22 @@ impl LayerShellHandler for Client {
         e: LayerSurfaceConfigure,
         _: u32,
     ) {
+        if let Some(b) = self.backdrops.iter().find(|b| b.layer == *layer) {
+            let (w, h) = e.new_size;
+            if w > 0
+                && h > 0
+                && let Ok((buffer, bytes)) = self.pool.create_buffer(1, 1, 4, Format::Argb8888)
+            {
+                bytes.fill(0);
+                b.view.set_destination(w as i32, h as i32);
+                let surface = b.layer.wl_surface();
+                surface.damage_buffer(0, 0, 1, 1);
+                if buffer.attach_to(surface).is_ok() {
+                    b.layer.commit();
+                }
+            }
+            return;
+        }
         if let Some(w) = self.windows.iter_mut().find(|w| w.layer == *layer) {
             w.size = e.new_size;
             w.shown = None;
@@ -641,6 +707,16 @@ impl PointerHandler for Client {
             if let PointerEventKind::Release { button: 0x110, .. } = e.kind {
                 self.held = false;
                 self.slider = None;
+                continue;
+            }
+            if self
+                .backdrops
+                .iter()
+                .any(|b| *b.layer.wl_surface() == e.surface)
+            {
+                if matches!(e.kind, PointerEventKind::Press { .. }) {
+                    self.app.close();
+                }
                 continue;
             }
             let Some(i) = self
@@ -832,8 +908,15 @@ impl KeyboardHandler for Client {
         _: &[Keysym],
     ) {
     }
-    fn leave(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: &WlSurface, _: u32) {
+    fn leave(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, surface: &WlSurface, _: u32) {
         self.again = None;
+        if self
+            .windows
+            .iter()
+            .any(|w| w.popup.is_some() && w.layer.wl_surface() == surface)
+        {
+            self.app.close();
+        }
     }
     fn release_key(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: u32, key: KeyEvent) {
         if self.again.is_some_and(|(held, ..)| held == key.raw_code) {
@@ -918,6 +1001,7 @@ impl OutputHandler for Client {
             self.app.close();
         }
         self.windows.retain(|w| w.screen != screen);
+        self.backdrops.retain(|b| b.screen != screen);
     }
 }
 
