@@ -682,6 +682,7 @@ name = "gristle"
 version = "0.0.0"
 dependencies = [
  "ratatui",
+ "unicode-segmentation",
 ]
 
 [[package]]

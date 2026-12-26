@@ -2,6 +2,7 @@
 mod desktop;
 mod paint;
 mod panel;
+mod typing;
 pub use desktop::run;
 pub use paint::{Canvas, Cells, Painter, icon};
 pub use panel::{Act, Bar, Chart, Day, Fact, Item, Meter, Month, Panel, Row, Size, Week};

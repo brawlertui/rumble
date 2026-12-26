@@ -1,9 +1,11 @@
 //! Talks to the compositor: a bar on every screen, and one pop-up.
 use crate::{
     Act, App, BAR, Canvas, Cells, PAD, Painter, Panel, ROW,
+    paint::rgb,
     panel::{HIGH, STEP},
+    typing::Typing,
 };
-use gristle::{Buffer, Input, Memory, Rect, Theme, frame};
+use gristle::{Buffer, Composing, Input, Memory, Rect, Theme, frame};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use s::{
     compositor::{CompositorHandler, CompositorState},
@@ -71,7 +73,10 @@ struct Window {
     size: (u32, u32),
     scale: f32,
     grid: Buffer,
-    shown: Option<Buffer>,
+    /// What was last drawn, and the cell its text cursor was in.
+    shown: Option<(Buffer, Option<(u16, u16)>)>,
+    /// That cursor, before scaling: left, top, width and height.
+    caret: Option<(i32, i32, i32, i32)>,
     memory: Memory,
     /// Where the pointer is, before scaling.
     over: Option<(f64, f64)>,
@@ -86,7 +91,7 @@ impl Drop for Window {
     }
 }
 
-struct Client {
+pub(crate) struct Client {
     globals: RegistryState,
     outputs: OutputState,
     seats: SeatState,
@@ -98,6 +103,7 @@ struct Client {
     cursors: Option<CursorShapeManager>,
     pointer: Option<WlPointer>,
     keyboard: Option<WlKeyboard>,
+    pub(crate) typing: Typing,
     held: bool,
     /// The panel's slider being dragged: a row's, or the fact's.
     slider: Option<Option<usize>>,
@@ -142,6 +148,7 @@ pub fn run(
         cursors: CursorShapeManager::bind(&globals, &q).ok(),
         pointer: None,
         keyboard: None,
+        typing: Typing::new(globals.bind(&q, 1..=1, ()).ok()),
         held: false,
         slider: None,
         erased: None,
@@ -242,6 +249,7 @@ impl Client {
             scale,
             grid: Buffer::empty(Rect::ZERO),
             shown: None,
+            caret: None,
             memory: Memory::default(),
             over: None,
         });
@@ -412,6 +420,39 @@ impl Client {
         });
     }
 
+    fn popup(&mut self) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|w| w.popup.is_some())
+    }
+
+    /// Show words that are still being chosen.
+    pub(crate) fn compose(&mut self, composing: Composing) {
+        if let Some(w) = self.popup() {
+            w.memory.composing = composing;
+        }
+    }
+
+    pub(crate) fn type_words(&mut self, words: &str) {
+        let Some(i) = self.windows.iter().position(|w| w.popup.is_some()) else {
+            return;
+        };
+        for c in words.chars().filter(|c| !c.is_control()) {
+            self.send(i, Input::Char(c));
+        }
+    }
+
+    /// Keep the words being chosen as they are, before a click moves the keyboard elsewhere.
+    fn settle(&mut self) {
+        let Some(w) = self.popup() else {
+            return;
+        };
+        let composing = std::mem::take(&mut w.memory.composing);
+        if !composing.words.is_empty() {
+            // Off and on again, so the input method forgets them too.
+            self.typing.tell(None);
+            self.type_words(&composing.words);
+        }
+    }
+
     /// Press a held key again, if it is time.
     fn press_again(&mut self) {
         let Some((key, input, next)) = self.again else {
@@ -448,6 +489,7 @@ impl Client {
             } = self;
             let w = &mut windows[i];
             let popup = w.popup.is_some();
+            let (mut caret, mut at) = (None, None);
             let panel = match w.popup {
                 Some(Popup::Panel(..)) => match app.panel() {
                     Some(panel) => {
@@ -466,16 +508,30 @@ impl Client {
                 }
             } else {
                 w.grid.resize(area);
-                frame(&mut w.grid, *theme, &mut w.memory, None, |ui| {
+                let cursor = frame(&mut w.grid, *theme, &mut w.memory, None, |ui| {
                     if popup {
                         app.popup(ui)
                     } else {
                         app.bar(ui, over, here)
                     }
                 });
-                if w.shown.as_ref() == Some(&w.grid) {
+                caret = cursor.map(|(x, y)| {
+                    let x = from.0 + u32::from(x) * cells.wide;
+                    let y = from.1 + u32::from(y) * cells.high;
+                    (x, y, (1.5 * w.scale).round() as u32, cells.high)
+                });
+                w.caret = caret.map(|(x, y, wide, high)| {
+                    let small = |n: u32| (n as f32 / w.scale).round() as i32;
+                    (small(x), small(y), small(wide).max(1), small(high))
+                });
+                let same = w
+                    .shown
+                    .as_ref()
+                    .is_some_and(|(grid, at)| *grid == w.grid && *at == cursor);
+                if same {
                     continue;
                 }
+                at = cursor;
             }
             let (buffer, bytes) = match pool.create_buffer(
                 width as i32,
@@ -498,6 +554,11 @@ impl Client {
                 painter.panel(panel, *at, theme, w.scale, &mut canvas);
             } else {
                 painter.paint(&w.grid, theme, cells, from, popup, &mut canvas);
+                if let Some((x, y, wide, high)) = caret {
+                    let short = high / 6;
+                    let ink = rgb(theme.accent, theme.accent);
+                    canvas.block(x, y + short, wide, high - short * 2, ink);
+                }
             }
             let surface = w.layer.wl_surface();
             if let Some((_, view)) = &w.exact {
@@ -509,9 +570,14 @@ impl Client {
             if buffer.attach_to(surface).is_ok() {
                 w.layer.commit();
                 w.drawn = panel;
-                w.shown = Some(w.grid.clone());
+                w.shown = Some((w.grid.clone(), at));
             }
         }
+        let caret = self.popup().and_then(|w| w.caret);
+        if caret.is_none() {
+            self.compose(Composing::default());
+        }
+        self.typing.tell(caret);
     }
 
     fn rescale(&mut self, surface: &WlSurface, scale: f32) {
@@ -691,6 +757,9 @@ impl PointerHandler for Client {
                 self.held = true;
                 self.last = Some(self.windows[i].screen.clone());
             }
+            if press {
+                self.settle();
+            }
             self.send(
                 i,
                 if press {
@@ -720,16 +789,23 @@ impl KeyboardHandler for Client {
             Keysym::BackSpace => Input::Erase,
             Keysym::Delete | Keysym::KP_Delete if self.app.panel().is_some() => Input::Erase,
             Keysym::space => Input::Char(' '),
-            _ => match key.utf8.as_deref().and_then(|s| s.chars().next()) {
-                Some(c) if !c.is_control() => Input::Char(c),
-                _ => return,
-            },
+            _ => {
+                let words = key.utf8.as_deref().unwrap_or_default();
+                let mut letters = words.chars().filter(|c| !c.is_control());
+                match (letters.next(), letters.next()) {
+                    (Some(c), None) => Input::Char(c),
+                    // A few keyboards have keys that type several at once.
+                    (Some(_), Some(_)) => return self.type_words(words),
+                    _ => return,
+                }
+            }
         };
-        // Only moving repeats: holding M should not switch the sound off and on.
+        // Outside a text box only moving repeats: holding M should not switch the sound off and on.
+        let writing = self.windows[i].caret.is_some();
         let moves = matches!(
             input,
             Input::Up | Input::Down | Input::Left | Input::Right | Input::Next | Input::Back
-        );
+        ) || (writing && matches!(input, Input::Char(_) | Input::Erase));
         self.again = self
             .repeat
             .filter(|_| moves)
@@ -784,7 +860,10 @@ impl SeatHandler for Client {
     fn remove_seat(&mut self, _: &Connection, _: &Q, _: WlSeat) {}
     fn new_capability(&mut self, _: &Connection, q: &Q, seat: WlSeat, cap: Capability) {
         match cap {
-            Capability::Keyboard => self.keyboard = self.seats.get_keyboard(q, &seat, None).ok(),
+            Capability::Keyboard => {
+                self.typing.listen(q, &seat);
+                self.keyboard = self.seats.get_keyboard(q, &seat, None).ok();
+            }
             Capability::Pointer => self.pointer = self.seats.get_pointer(q, &seat).ok(),
             _ => {}
         }
@@ -793,6 +872,7 @@ impl SeatHandler for Client {
         match cap {
             Capability::Keyboard => {
                 self.again = None;
+                self.typing.stop();
                 if let Some(keyboard) = self.keyboard.take() {
                     keyboard.release();
                 }
