@@ -447,7 +447,7 @@ impl Bar {
             }
         }
         let start = if self.wifi { self.network + 1 } else { 0 };
-        panel("Wi-Fi", start, items, "Use")
+        panel("Wi-Fi", start, items)
     }
 
     fn bluetooth_panel(&self) -> Panel {
@@ -473,7 +473,7 @@ impl Bar {
                 items.push(row(d.icon, d.name, &note));
             }
         }
-        panel("Bluetooth", usize::from(self.bluetooth), items, "Use")
+        panel("Bluetooth", usize::from(self.bluetooth), items)
     }
 
     fn display_panel(&self) -> Panel {
@@ -496,13 +496,7 @@ impl Bar {
             }));
         }
         Panel {
-            keys: vec![
-                key("←→", "Brightness"),
-                key("Enter", "Use"),
-                key("Tab", "Next"),
-                key("Esc", "Close"),
-            ],
-            ..panel("Display", self.size, items, "")
+            ..panel("Display", self.size, items)
         }
     }
 
@@ -521,7 +515,7 @@ impl Bar {
                 ..Row::new(' ', "Clear all", 'c')
             }));
         }
-        panel("Notifications", 0, items, "Clear")
+        panel("Notifications", 0, items)
     }
 
     fn usb_panel(&self) -> Panel {
@@ -535,7 +529,7 @@ impl Bar {
                 Item::Row(Row::new(EJECT, "Eject", 'e')),
             ]
         };
-        panel("USB drive", 0, items, "Choose")
+        panel("USB drive", 0, items)
     }
 
     fn sound_panel(&self) -> Panel {
@@ -579,12 +573,6 @@ impl Bar {
             start: self.output,
             width: 412.,
             items,
-            keys: vec![
-                key("←→", "Volume"),
-                key("M", "Mute"),
-                key("Tab", "Next"),
-                key("Esc", "Close"),
-            ],
         }
     }
 }
@@ -628,7 +616,7 @@ impl Bar {
         let care = if self.care { "On" } else { "Off" };
         items.push(row("Stop charging at 80%", care));
         items.push(Item::Info("Battery health".into(), "91%".into()));
-        panel("Battery", self.mode, items, "Use")
+        panel("Battery", self.mode, items)
     }
 }
 
@@ -643,22 +631,13 @@ fn fact(icon: char, large: &str, name: &str, note: &str) -> Item {
     })
 }
 
-fn panel(title: &str, start: usize, items: Vec<Item>, enter: &str) -> Panel {
-    let mut keys = vec![key("Tab", "Next"), key("Esc", "Close")];
-    if items.iter().any(|item| matches!(item, Item::Row(_))) {
-        keys.splice(0..0, [key("↑↓", "Move"), key("Enter", enter)]);
-    }
+fn panel(title: &str, start: usize, items: Vec<Item>) -> Panel {
     Panel {
         title: title.into(),
         width: 412.,
         items,
         start,
-        keys,
     }
-}
-
-fn key(key: &str, what: &str) -> (String, String) {
-    (key.into(), what.into())
 }
 
 fn power() -> Panel {
@@ -673,11 +652,6 @@ fn power() -> Panel {
             Item::Line,
             Item::Row(Row::new(RESTART, "Restart", 'r')),
             Item::Row(Row::new(POWER, "Shut down", 'p')),
-        ],
-        keys: vec![
-            key("Enter", "Choose"),
-            key("Tab", "Next"),
-            key("Esc", "Close"),
         ],
     }
 }

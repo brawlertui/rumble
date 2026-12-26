@@ -1,5 +1,5 @@
 //! Turns a grid of characters into pixels.
-use crate::panel::{Chart, EDGE, FOOT, HEAD, HIGH, Item, LARGE, Panel, SIDE, Size, TALL};
+use crate::panel::{Chart, EDGE, HEAD, HIGH, Item, LARGE, Panel, SIDE, Size, TALL};
 use cosmic_text::{
     Attrs, Buffer as Text, Color as Ink, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
@@ -349,7 +349,7 @@ impl Painter {
 
     /// Draw a panel with one row lit up. The canvas should be the panel's size times the scale.
     ///
-    /// On a shorter canvas the title and the keys stay, and the middle is scrolled down by `from`.
+    /// On a shorter canvas the title stays, and the rest is scrolled down by `from`.
     pub fn panel(
         &mut self,
         panel: &Panel,
@@ -361,8 +361,8 @@ impl Painter {
         let real = |n: f32| (n * scale).round() as u32;
         let high = panel.size().1;
         let (full, thin) = (real(high), real(EDGE).max(1));
-        // The rows of dots that never scroll, with the thin line that ends each part.
-        let (head, foot) = (real(HEAD) + thin, full - real(high - EDGE - FOOT));
+        // The rows of dots that never scroll: the title with its line, and the bottom edge.
+        let (head, foot) = (real(HEAD) + thin, thin);
         if to.height >= full || to.height <= head + foot {
             return self.whole(panel, chosen, theme, scale, to);
         }
@@ -514,17 +514,6 @@ impl Painter {
             }
         }
 
-        let top = high - EDGE - FOOT;
-        fill(to, 0., top, wide, FOOT, t.low);
-        line(to, top);
-        let mut x = wide - SIDE;
-        for (key, what) in panel.keys.iter().rev() {
-            for (words, ink, gap) in [(what, t.quiet, 7.), (key, t.text, 18.)] {
-                x -= self.words(words, Size::Small, ink, scale, (0., 0., FOOT), None);
-                self.words(words, Size::Small, ink, scale, (x, top, FOOT), Some(to));
-                x -= gap;
-            }
-        }
         to.edge(thin, rgb(t.accent, t.accent));
     }
 
@@ -684,7 +673,6 @@ mod tests {
             items: ["One", "Two"]
                 .map(|name| Item::Row(crate::Row::new(' ', name, 'x')))
                 .into(),
-            keys: vec![("Esc".into(), "Close".into())],
         };
         for scale in [1., 1.25, 1.5, 2.] {
             let (w, h) = panel.size();
@@ -726,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_panel_keeps_its_title_and_keys() {
+    fn a_short_panel_keeps_its_title() {
         let theme = Theme::default();
         let panel = Panel {
             title: "Title".into(),
@@ -735,7 +723,6 @@ mod tests {
             items: ["One", "Two", "Three", "Four"]
                 .map(|name| Item::Row(crate::Row::new(' ', name, 'x')))
                 .into(),
-            keys: vec![("Esc".into(), "Close".into())],
         };
         let mut painter = Painter::new("monospace", 14., &[]).solid(0.95);
         for scale in [1., 1.25, 1.5, 2.] {
@@ -754,11 +741,11 @@ mod tests {
             };
             let line = width as usize * 4;
             let all = draw(high, 0.);
-            let (head, foot) = (real(HEAD) as usize * line, real(FOOT) as usize * line);
+            let head = real(HEAD) as usize * line;
             for from in [0., 20., 60., 999.] {
                 let short = draw(high - 60., from);
                 assert_eq!(short[..head], all[..head], "the title at {scale}");
-                assert!(short.ends_with(&all[all.len() - foot..]), "the keys");
+                assert!(short.ends_with(&all[all.len() - line..]), "the edge");
                 // Left of the mark that shows how far down this is.
                 let y = real(HEAD + 40.) as usize;
                 let down = real(from).min(real(high) - real(high - 60.)) as usize;

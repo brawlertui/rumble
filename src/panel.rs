@@ -4,7 +4,7 @@ use gristle::Input;
 /// How big words are.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Size {
-    /// Titles, notes and keys.
+    /// Titles and notes.
     Small,
     /// What you can choose.
     Normal,
@@ -96,8 +96,6 @@ pub struct Panel {
     pub items: Vec<Item>,
     /// The row that is lit when the panel opens.
     pub start: usize,
-    /// Each key and what it does, along the bottom.
-    pub keys: Vec<(String, String)>,
 }
 
 /// What someone did in a panel. Rows count from 0 and leave out everything else.
@@ -143,7 +141,6 @@ const HEADING: f32 = 49.;
 
 pub(crate) const EDGE: f32 = 1.;
 pub(crate) const HEAD: f32 = 32.;
-pub(crate) const FOOT: f32 = 32.;
 pub(crate) const HIGH: f32 = 33.;
 pub(crate) const GAP: f32 = 8.;
 /// From the panel's edge to its words.
@@ -152,10 +149,10 @@ pub(crate) const SIDE: f32 = 16.;
 impl Panel {
     pub fn size(&self) -> (f32, f32) {
         let items: f32 = self.items.iter().map(high).sum();
-        (self.width, HEAD + GAP + items + GAP + FOOT + EDGE * 2.)
+        (self.width, HEAD + GAP + items + GAP + EDGE * 2.)
     }
 
-    /// Everything between the title and the keys, with how far down it starts.
+    /// Everything under the title, with how far down it starts.
     pub(crate) fn places(&self) -> impl Iterator<Item = (f32, &Item)> {
         let mut y = EDGE + HEAD + GAP;
         self.items.iter().map(move |item| {
@@ -193,9 +190,9 @@ impl Panel {
     }
 
     /// The place in the whole panel that is `y` down the screen's part of it, when it has been
-    /// scrolled down by `from`. Nothing over the title and the keys, which never scroll.
+    /// scrolled down by `from`. Nothing over the title, which never scrolls.
     pub(crate) fn inside(&self, y: f32, high: f32, from: f32) -> Option<f32> {
-        (y >= EDGE + HEAD && y < high - EDGE - FOOT).then_some(y + from)
+        (y >= EDGE + HEAD && y < high - EDGE).then_some(y + from)
     }
 
     /// Where to scroll to so that a row can be seen, moving no further than needed.
@@ -219,7 +216,7 @@ impl Panel {
             _ => y - GAP,
         };
         from.min(top - EDGE - HEAD)
-            .max(y + HIGH + GAP + FOOT + EDGE - high)
+            .max(y + HIGH + GAP + EDGE - high)
             .clamp(0., spare)
     }
 
@@ -317,7 +314,6 @@ mod tests {
                 Item::Row(Row::new(' ', "Restart", 'r')),
             ],
             start: 0,
-            keys: Vec::new(),
         }
     }
 
@@ -354,7 +350,7 @@ mod tests {
         assert_eq!(p.row_at(20., top + HIGH + 4.), None, "the line");
         assert_eq!(p.row_at(20., top + HIGH + 9.), Some(1));
         assert_eq!(p.row_at(301., top), None);
-        assert_eq!(p.row_at(20., p.size().1 - 5.), None, "the keys");
+        assert_eq!(p.row_at(20., p.size().1 - 5.), None, "under the last row");
     }
 
     #[test]
@@ -408,7 +404,7 @@ mod tests {
             from = p.follow(chosen, high, from);
             let top = tops[chosen] - from;
             assert!(top >= EDGE + HEAD, "row {chosen} is under the title");
-            assert!(top + HIGH <= high - EDGE - FOOT, "row {chosen} is too low");
+            assert!(top + HIGH <= high - EDGE, "row {chosen} is too low");
             match chosen {
                 0 => assert_eq!(from, 0., "what is above can be seen"),
                 3 => assert_eq!(from, 100., "what is below can be seen"),
@@ -417,7 +413,7 @@ mod tests {
         }
 
         assert_eq!(p.inside(5., high, 100.), None, "the title");
-        assert_eq!(p.inside(high - 5., high, 100.), None, "the keys");
+        assert_eq!(p.inside(high, high, 100.), None, "below the panel");
         let y = tops[3] - 100. + 5.;
         let there = p.inside(y, high, 100.).unwrap();
         assert_eq!(p.row_at(20., there), Some(3));
