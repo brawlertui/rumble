@@ -62,8 +62,8 @@ pub struct Fact {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Chart {
     pub title: String,
-    /// What a bright bar means.
-    pub bright: String,
+    /// What a line under a bar means.
+    pub marked: String,
     /// Words under the first bar and the last.
     pub ends: (String, String),
     pub bars: Vec<Bar>,
@@ -73,7 +73,7 @@ pub struct Chart {
 pub struct Bar {
     /// How tall, from 0 to 1, or nothing if it isn't known.
     pub level: Option<f32>,
-    pub bright: bool,
+    pub marked: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -308,7 +308,7 @@ mod tests {
     fn facts_and_charts_are_never_chosen() {
         let chart = Chart {
             title: "Today".into(),
-            bright: String::new(),
+            marked: String::new(),
             ends: Default::default(),
             bars: Vec::new(),
         };

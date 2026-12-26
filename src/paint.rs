@@ -237,40 +237,67 @@ impl Painter {
     /// A chart's bars, and the words around them. Its title is drawn like any other heading.
     fn chart(&mut self, chart: &Chart, wide: f32, y: f32, t: &Theme, s: f32, to: &mut Canvas) {
         let real = |n: f32| (n * s).round() as u32;
-        let (plain, bright) = (mix(t.window, t.quiet, 0.3), mix(t.window, t.quiet, 0.73));
+        let text = rgb(t.text, t.text);
         let mut small = |words: &str, right: bool, y: f32, to: &mut Canvas| {
             let w = self.words(words, Size::Small, t.quiet, s, (0., 0., 16.), None);
             let x = if right { wide - SIDE - w } else { SIDE };
             self.words(words, Size::Small, t.quiet, s, (x, y, 16.), Some(to));
             x
         };
-        if !chart.bright.is_empty() {
-            let x = small(&chart.bright, true, y + 25., to) - 14.;
-            to.block(real(x), real(y + 29.), real(8.), real(8.), bright);
+        if !chart.marked.is_empty() {
+            let x = small(&chart.marked, true, y + 25., to) - 18.;
+            to.block(real(x), real(y + 33.), real(12.), real(1.).max(1), text);
         }
         let bottom = y + 49. + TALL;
         small(&chart.ends.0, false, bottom + 4., to);
         small(&chart.ends.1, true, bottom + 4., to);
 
-        let gap = 3.;
-        let each = (wide - SIDE * 2. + gap) / chart.bars.len().max(1) as f32;
-        for (i, bar) in chart.bars.iter().enumerate() {
-            let left = real(SIDE + each * i as f32);
-            // The same gap every time, wherever the bars fall on the screen's dots.
-            let width = (real(SIDE + each * (i + 1) as f32) - left)
-                .saturating_sub(real(gap))
-                .max(1);
-            let c = match bar.level {
-                None => rgb(t.edge, t.edge),
-                Some(_) if i + 1 == chart.bars.len() => rgb(t.accent, t.accent),
-                Some(_) if bar.bright => bright,
-                Some(_) => plain,
+        // Counted in the screen's own dots, so that every square is the same size.
+        let pitch = real(4.).max(2);
+        let dot = pitch - real(1.).max(1);
+        let (left, right, bottom) = (real(SIDE), real(wide - SIDE), real(bottom));
+        let each = (right - left + pitch) / chart.bars.len().max(1) as u32;
+        let across = (each / pitch).saturating_sub(1).max(1);
+        let rows = (real(TALL) / pitch).max(2);
+        for (i, bar) in chart.bars.iter().rev().enumerate() {
+            // From the right, so that the last bar is always above its words.
+            let Some(x) = (right + pitch).checked_sub(each * (i as u32 + 1)) else {
+                break;
             };
-            let level = bar.level.unwrap_or(0.).clamp(0., 1.);
-            let end = real(bottom);
-            // Always a sliver, so that empty and unknown can still be seen.
-            let high = (end - real(bottom - TALL * level)).max(real(1.).max(1));
-            to.block(left, end - high, width, high, c);
+            let full = bar
+                .level
+                .map(|n| (n.clamp(0., 1.) * rows as f32).round() as u32);
+            for row in 0..full.unwrap_or(1).max(1) {
+                let up = row as f32 / (rows - 1) as f32;
+                let ink = if up < 0.5 {
+                    mix(t.bad, t.fair, up * 2.)
+                } else {
+                    mix(t.fair, t.good, up * 2. - 1.)
+                };
+                let c = match bar.level {
+                    // One pale row, for a time nothing is known about.
+                    None => text,
+                    Some(_) if bar.marked || i == 0 => ink,
+                    Some(_) => {
+                        let [r, g, b] = ink;
+                        mix(t.window, Color::Rgb(r, g, b), 0.62)
+                    }
+                };
+                for column in 0..across {
+                    let top = bottom - row * pitch - dot;
+                    to.block(x + column * pitch, top, dot, dot, c);
+                }
+            }
+            if bar.marked {
+                // Joined to the next one, if that is marked too.
+                let next = i > 0 && chart.bars[chart.bars.len() - i].marked;
+                let long = if next {
+                    each
+                } else {
+                    across * pitch - (pitch - dot)
+                };
+                to.block(x, bottom + real(2.), long, real(1.).max(1), text);
+            }
         }
     }
 
@@ -662,6 +689,39 @@ mod tests {
                 bytes.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])),
                 "colours are dimmed to match at {scale}"
             );
+        }
+    }
+
+    #[test]
+    fn a_chart_is_made_of_whole_squares() {
+        let t = Theme::default();
+        let bar = |level, marked| crate::Bar { level, marked };
+        let mut bars = vec![bar(Some(0.5), false); 21];
+        bars.extend([bar(None, false), bar(Some(0.), false), bar(Some(1.), true)]);
+        let chart = Chart {
+            title: String::new(),
+            marked: String::new(),
+            ends: Default::default(),
+            bars,
+        };
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (width, height) = ((412. * scale) as u32, (125. * scale) as u32);
+            let mut bytes = vec![0; (width * height * 4) as usize];
+            let mut to = Canvas {
+                bytes: &mut bytes,
+                width,
+                height,
+            };
+            Painter::new("monospace", 14., &[]).chart(&chart, 412., 0., &t, scale, &mut to);
+            let lit = |x: u32, y: u32| bytes[((y * width + x) * 4 + 3) as usize] > 0;
+            let squares = |from_end: u32| {
+                let x = ((412. - SIDE - 16. * from_end as f32 - 10.) * scale) as u32;
+                let (top, bottom) = ((49. * scale) as u32, (105. * scale) as u32);
+                (top..bottom)
+                    .filter(|&y| lit(x, y) && (y + 1 == bottom || !lit(x, y + 1)))
+                    .count()
+            };
+            assert_eq!([0, 1, 2, 3].map(squares), [14, 1, 1, 7], "at {scale}");
         }
     }
 

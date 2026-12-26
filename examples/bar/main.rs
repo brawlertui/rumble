@@ -354,7 +354,7 @@ impl Bar {
         };
         let bars = HOURS.iter().enumerate().map(|(i, &full)| rumble::Bar {
             level: (full >= 0).then_some(full as f32 / 100.),
-            bright: PLUGGED.contains(&i),
+            marked: PLUGGED.contains(&i),
         });
         let mut items = vec![
             Item::Fact(Fact {
@@ -367,7 +367,7 @@ impl Bar {
             }),
             Item::Chart(Chart {
                 title: "Last 24 hours".into(),
-                bright: "Plugged in".into(),
+                marked: "Plugged in".into(),
                 ends: ("Yesterday".into(), "Now".into()),
                 bars: bars.collect(),
             }),
