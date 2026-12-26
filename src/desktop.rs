@@ -398,6 +398,8 @@ impl Client {
             let panel = match w.popup {
                 Some(Popup::Panel(..)) => match app.panel() {
                     Some(panel) => {
+                        // Rows can go while it is open.
+                        w.chosen = w.chosen.min(panel.last());
                         w.from = w.from.min(panel.spare(w.size.1 as f32));
                         Some((panel, (w.chosen, w.from)))
                     }

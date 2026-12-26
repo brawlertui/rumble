@@ -108,6 +108,9 @@ pub enum Act {
     Slid(Option<usize>, f32),
     /// A letter that belongs to no row.
     Letter(char),
+    /// Tab, for the panel after this one, and Shift+Tab, for the one before.
+    Next,
+    Back,
 }
 
 /// A slider, and where it is.
@@ -167,6 +170,11 @@ impl Panel {
             Item::Row(row) => Some((y, row)),
             _ => None,
         })
+    }
+
+    /// The last row, or 0 if there are none.
+    pub(crate) fn last(&self) -> usize {
+        self.rows().count().saturating_sub(1)
     }
 
     /// Which row is under this point.
@@ -252,7 +260,7 @@ impl Panel {
     /// Move around with the keys. Left and right move the lit row's slider, or else the fact's.
     pub fn key(&self, chosen: &mut usize, input: Input) -> Option<Act> {
         let count = self.rows().count();
-        *chosen = (*chosen).min(count.saturating_sub(1));
+        *chosen = (*chosen).min(self.last());
         let slide = |step: f32| {
             let track = self.tracks().find(|t| t.row == Some(*chosen));
             let track = track.or_else(|| self.tracks().find(|t| t.row.is_none()))?;
@@ -263,6 +271,8 @@ impl Panel {
         match input {
             Input::Left => return slide(-STEP),
             Input::Right => return slide(STEP),
+            Input::Next => return Some(Act::Next),
+            Input::Back => return Some(Act::Back),
             Input::Char(c) if c != ' ' => {
                 let same = |k: char| k.to_lowercase().eq(c.to_lowercase());
                 let row = self.rows().position(|(_, row)| row.key.is_some_and(same));
@@ -273,8 +283,8 @@ impl Panel {
                 return Some(Act::Picked(row));
             }
             _ if count == 0 => {}
-            Input::Down | Input::Next => *chosen = (*chosen + 1) % count,
-            Input::Up | Input::Back => *chosen = (*chosen + count - 1) % count,
+            Input::Down => *chosen = (*chosen + 1) % count,
+            Input::Up => *chosen = (*chosen + count - 1) % count,
             Input::Enter | Input::Char(_) => return Some(Act::Picked(*chosen)),
             _ => {}
         }
@@ -328,6 +338,11 @@ mod tests {
         );
         assert_eq!(p.key(&mut at, Input::Char('x')), Some(Act::Letter('x')));
         assert_eq!(p.key(&mut at, Input::Right), None, "there is no slider");
+        assert_eq!((p.key(&mut at, Input::Next), at), (Some(Act::Next), 0));
+        assert_eq!((p.key(&mut at, Input::Back), at), (Some(Act::Back), 0));
+        at = 9;
+        p.key(&mut at, Input::Right);
+        assert_eq!(at, 1, "there are fewer rows than before");
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //!
 //! Show it: `cargo run --example bar`
 //! Or draw it into picture files, with no desktop: `cargo run --example bar -- FOLDER SCALE`
-use gristle::{Buffer, Memory, Rect, Theme, Ui, frame, line};
-use rumble::{Act, App, BAR, Canvas, Chart, Fact, Item, PAD, Painter, Panel, ROW, Row, icon};
+use gristle::{Buffer, Memory, Rect, Style, Theme, Ui, frame};
+use rumble::{Act, App, BAR, Canvas, Chart, Fact, Item, Painter, Panel, Row, icon};
 use std::time::Duration;
 
 macro_rules! icons {
@@ -28,7 +28,17 @@ fn painter() -> Painter {
         "app-window",
         "mic",
         "mic-off",
-        "volume-x"
+        "volume-x",
+        "coffee",
+        "bell-off",
+        "shield",
+        "shield-off",
+        "usb",
+        "keyboard",
+        "folder-open",
+        "message-square",
+        "download",
+        "eject"
     ];
     Painter::new("JetBrains Mono", 14., &icons).solid(0.95)
 }
@@ -50,13 +60,64 @@ const WINDOW: char = icon(13);
 const MIC: char = icon(14);
 const MIC_OFF: char = icon(15);
 const SILENT: char = icon(16);
+const COFFEE: char = icon(17);
+const QUIET: char = icon(18);
+const SHIELD: char = icon(19);
+const SHIELD_OFF: char = icon(20);
+const USB: char = icon(21);
+const KEYBOARD: char = icon(22);
+const FOLDER: char = icon(23);
+const MESSAGE: char = icon(24);
+const DOWNLOAD: char = icon(25);
+const EJECT: char = icon(26);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
-    Settings,
-    Sound,
+    Usb,
+    Notices,
     Battery,
+    Display,
+    Sound,
+    Wifi,
+    Bluetooth,
     Power,
+}
+
+/// The icons on the right of the bar, each with a panel of its own.
+const ICONS: [(char, Open); 8] = [
+    (USB, Open::Usb),
+    (BELL, Open::Notices),
+    (BATTERY, Open::Battery),
+    (SUN, Open::Display),
+    (SOUND, Open::Sound),
+    (WIFI, Open::Wifi),
+    (BLUETOOTH, Open::Bluetooth),
+    (POWER, Open::Power),
+];
+
+/// The icons either side of the clock, which only switch something on and off.
+const SWITCHES: [(char, char); 4] = [
+    (COFFEE, COFFEE),
+    (QUIET, QUIET),
+    (SLEEP, SLEEP),
+    (SHIELD, SHIELD_OFF),
+];
+
+/// Each network, and how strong it is out of 100.
+const NETWORKS: [(&str, i32); 4] = [
+    ("Home", 82),
+    ("Next door", 54),
+    ("Corner Cafe", 47),
+    ("Printer", 21),
+];
+
+const SIZES: [&str; 4] = ["100%", "125%", "150%", "200%"];
+
+struct Device {
+    icon: char,
+    name: &'static str,
+    battery: i32,
+    connected: bool,
 }
 
 /// Something with a volume, which can be muted.
@@ -90,9 +151,17 @@ struct Bar {
     mic: bool,
     mode: usize,
     care: bool,
-    light: u16,
+    light: f32,
+    size: usize,
     wifi: bool,
-    night: bool,
+    network: usize,
+    bluetooth: bool,
+    devices: Vec<Device>,
+    notices: Vec<(char, &'static str, &'static str)>,
+    /// Whether the drive is plugged in, and then whether it is safe to unplug.
+    drive: bool,
+    ejected: bool,
+    switches: [bool; 4],
 }
 
 impl Default for Bar {
@@ -107,11 +176,48 @@ impl Default for Bar {
             mic: false,
             mode: 1,
             care: false,
-            light: 65,
+            light: 0.65,
+            size: 0,
             wifi: true,
-            night: false,
+            network: 0,
+            bluetooth: true,
+            devices: vec![
+                device(HEADPHONES, "Headphones", 64, true),
+                device(KEYBOARD, "Keyboard", 90, false),
+            ],
+            notices: vec![
+                (MESSAGE, "Sam: Are we still on for six?", "2 min"),
+                (DOWNLOAD, "holiday.zip has downloaded", "18 min"),
+                (BATTERY, "Battery is fully charged", "3 h"),
+            ],
+            drive: true,
+            ejected: false,
+            switches: [false; 4],
         }
     }
+}
+
+fn device(icon: char, name: &'static str, battery: i32, connected: bool) -> Device {
+    Device {
+        icon,
+        name,
+        battery,
+        connected,
+    }
+}
+
+fn row(icon: char, name: &str, note: &str) -> Item {
+    Item::Row(Row {
+        icon: Some(icon),
+        name: name.into(),
+        note: note.into(),
+        key: None,
+        level: None,
+    })
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
 }
 
 fn voice(icon: char, name: &'static str, level: f32) -> Voice {
@@ -154,116 +260,147 @@ impl App for Bar {
                 self.space = i;
             }
         }
-        let wide = self.clock.chars().count() as u16;
-        ui.text(
-            Rect {
-                x: all.width.saturating_sub(wide) / 2,
-                width: wide,
-                ..all
-            },
-            &self.clock,
-            t.text,
-        );
-        let sound = if self.sound.muted { SILENT } else { SOUND };
-        let mut x = all.width;
-        for (words, opens) in [
-            (format!("{POWER} "), Some(Open::Power)),
-            (format!("{BATTERY}  82%"), Some(Open::Battery)),
-            (format!("{WIFI}  {BLUETOOTH} "), Some(Open::Settings)),
-            (format!("{sound} "), Some(Open::Sound)),
-            (format!("{BELL}  {SUN}"), None),
-        ] {
-            let wide = words.chars().count() as u16 + 2;
-            x = x.saturating_sub(wide);
-            let part = Rect {
-                x,
-                width: wide,
-                ..all
+        let icons: Vec<_> = self.icons().collect();
+        let right = all.width.saturating_sub(icons.len() as u16 * 4);
+        for (i, (icon, opens)) in icons.into_iter().enumerate() {
+            let icon = match opens {
+                Open::Sound if self.sound.muted => SILENT,
+                _ => icon,
             };
-            let Some(opens) = opens else {
-                let at = Rect { x: x + 1, ..part };
-                ui.text(at, &words, t.soft);
-                continue;
+            let part = Rect {
+                x: right + i as u16 * 4,
+                width: 4,
+                ..all
             };
             let on = self.open == Some(opens);
-            if ui.tab(part, &words, on) {
-                self.open = (!on).then_some(opens);
+            if ui.tab(part, &format!("{icon} "), on) {
+                self.show((!on).then_some(opens));
             }
-            ui.buf.set_style(part, gristle::Style::new().fg(t.soft));
+            ui.buf.set_style(part, Style::new().fg(t.soft));
         }
-    }
 
-    fn popup(&mut self, ui: &mut Ui) {
-        let all = ui.area();
-        let at = |y: u16, h: u16| {
-            Rect {
-                y,
-                height: h,
-                ..all
-            }
-            .intersection(all)
+        // The clock stays in the middle, with two switches on each side if they fit.
+        let wide = self.clock.chars().count() as u16;
+        let x = all.width.saturating_sub(wide) / 2;
+        let clock = Rect {
+            x,
+            width: wide,
+            ..all
         };
-        let mut sound = (self.sound.level * 100.).round() as u16;
-        let before = sound;
-        ui.slider(at(0, 2), "Sound", OUTPUTS[self.output].1, &mut sound);
-        if sound != before {
-            self.sound.slide(f32::from(sound) / 100.);
+        ui.text(clock, &self.clock, t.text);
+        if x < 16 + 10 || x + wide + 10 > right {
+            return;
         }
-        ui.slider(at(3, 2), "Brightness", "Built-in screen", &mut self.light);
-        ui.switch(at(6, 2), "Wi-Fi", "Home", &mut self.wifi);
-        ui.switch(
-            at(9, 2),
-            "Night light",
-            "Warmer colours after sunset",
-            &mut self.night,
-        );
-        let row = line(all, 12);
-        if ui.button(
-            Rect {
-                x: row.right().saturating_sub(16),
-                width: 16,
-                ..row
-            },
-            "Close",
-            true,
-        ) {
-            self.open = None;
+        for (i, (off, on)) in SWITCHES.into_iter().enumerate() {
+            let part = Rect {
+                x: [x - 9, x - 5, x + wide + 1, x + wide + 5][i],
+                width: 4,
+                ..all
+            };
+            let icon = if self.switches[i] { on } else { off };
+            if ui.tab(part, &format!("{icon} "), false) {
+                self.switches[i] = !self.switches[i];
+            }
+            let ink = if self.switches[i] { t.accent } else { t.quiet };
+            ui.buf.set_style(part, Style::new().fg(ink));
         }
-    }
-
-    fn open(&self) -> Option<(u16, u16)> {
-        (self.open == Some(Open::Settings)).then_some((48, 13))
     }
 
     fn close(&mut self) {
-        self.open = None;
+        self.show(None);
     }
 
     fn panel(&self) -> Option<Panel> {
-        match self.open? {
-            Open::Settings => None,
-            Open::Sound => Some(self.sound_panel()),
-            Open::Battery => Some(self.battery_panel()),
-            Open::Power => Some(power()),
-        }
+        Some(self.panel_for(self.open?))
     }
 
     fn act(&mut self, act: Act) {
-        if self.open == Some(Open::Battery) {
-            match act {
-                Act::Picked(row) if row < MODES.len() => self.mode = row,
-                Act::Picked(_) => self.care = !self.care,
-                _ => {}
-            }
+        let Some(open) = self.open else {
             return;
-        }
-        if self.open != Some(Open::Sound) {
+        };
+        let picked = match act {
+            Act::Next => return self.step(1),
+            Act::Back => return self.step(-1),
+            Act::Picked(row) => Some(row),
+            _ => None,
+        };
+        match (open, picked) {
+            (Open::Sound, _) => self.act_on_sound(act),
+            (Open::Display, None) => {
+                if let Act::Slid(_, level) = act {
+                    // Never so dark that nobody could find their way back.
+                    self.light = level.max(0.05);
+                }
+            }
+            (_, None) => {}
+            (Open::Display, Some(row)) => self.size = row,
+            (Open::Battery, Some(row)) if row < MODES.len() => self.mode = row,
+            (Open::Battery, _) => self.care = !self.care,
+            (Open::Wifi, Some(0)) => self.wifi = !self.wifi,
+            (Open::Wifi, Some(row)) => self.network = row - 1,
+            (Open::Bluetooth, Some(0)) => self.bluetooth = !self.bluetooth,
+            (Open::Bluetooth, Some(row)) => {
+                let device = &mut self.devices[row - 1];
+                device.connected = !device.connected;
+            }
+            (Open::Notices, Some(row)) if row < self.notices.len() => {
+                self.notices.remove(row);
+            }
+            (Open::Notices, _) => self.notices.clear(),
+            (Open::Usb, Some(1)) => self.ejected = true,
             // Only an example, so nothing really happens.
-            if let Act::Picked(_) = act {
-                self.open = None;
-            }
-            return;
+            (Open::Usb | Open::Power, _) => self.show(None),
         }
+    }
+
+    fn tick(&mut self) -> Duration {
+        let now = chrono::Local::now();
+        self.clock = now.format("%a %-d %b  %H:%M").to_string();
+        // Never far behind after the laptop wakes up, and right on the minute otherwise.
+        let left = 60 - u64::from(chrono::Timelike::second(&now)).min(59);
+        Duration::from_secs(left.min(5))
+    }
+}
+
+impl Bar {
+    fn icons(&self) -> impl Iterator<Item = (char, Open)> {
+        let drive = self.drive;
+        ICONS
+            .into_iter()
+            .filter(move |(_, opens)| drive || *opens != Open::Usb)
+    }
+
+    fn show(&mut self, open: Option<Open>) {
+        // A drive that is safe to unplug has been, by the time you look again.
+        if self.ejected {
+            self.drive = false;
+        }
+        self.open = open;
+    }
+
+    /// Open the panel this many icons along, and round again at the end.
+    fn step(&mut self, by: isize) {
+        let all: Vec<_> = self.icons().map(|(_, opens)| opens).collect();
+        if let Some(at) = all.iter().position(|opens| Some(*opens) == self.open) {
+            let at = (at as isize + by).rem_euclid(all.len() as isize);
+            self.show(Some(all[at as usize]));
+        }
+    }
+
+    fn panel_for(&self, open: Open) -> Panel {
+        match open {
+            Open::Usb => self.usb_panel(),
+            Open::Notices => self.notices_panel(),
+            Open::Battery => self.battery_panel(),
+            Open::Display => self.display_panel(),
+            Open::Sound => self.sound_panel(),
+            Open::Wifi => self.wifi_panel(),
+            Open::Bluetooth => self.bluetooth_panel(),
+            Open::Power => power(),
+        }
+    }
+
+    fn act_on_sound(&mut self, act: Act) {
         let first_app = OUTPUTS.len();
         match act {
             Act::Picked(row) if row < first_app => self.output = row,
@@ -281,20 +418,126 @@ impl App for Bar {
                 }
             }
             Act::Letter('m' | 'M') => self.sound.muted = !self.sound.muted,
-            Act::Letter(_) => {}
+            _ => {}
         }
     }
 
-    fn tick(&mut self) -> Duration {
-        let now = chrono::Local::now();
-        self.clock = now.format("%a %-d %b  %H:%M").to_string();
-        // Never far behind after the laptop wakes up, and right on the minute otherwise.
-        let left = 60 - u64::from(chrono::Timelike::second(&now)).min(59);
-        Duration::from_secs(left.min(5))
+    fn wifi_panel(&self) -> Panel {
+        let (name, strength) = NETWORKS[self.network];
+        let (large, name, note) = if self.wifi {
+            (format!("{strength}%"), name, "Signal")
+        } else {
+            ("Off".into(), "Not connected", "")
+        };
+        let mut items = vec![
+            fact(WIFI, &large, name, note),
+            Item::Line,
+            row(WIFI, "Wi-Fi", on_off(self.wifi)),
+        ];
+        if self.wifi {
+            items.push(Item::Heading("Networks".into()));
+            for (i, (name, strength)) in NETWORKS.into_iter().enumerate() {
+                let note = match strength {
+                    _ if i == self.network => "In use",
+                    60.. => "Strong",
+                    40.. => "Fair",
+                    _ => "Weak",
+                };
+                items.push(row(WIFI, name, note));
+            }
+        }
+        let start = if self.wifi { self.network + 1 } else { 0 };
+        panel("Wi-Fi", start, items, "Use")
     }
-}
 
-impl Bar {
+    fn bluetooth_panel(&self) -> Panel {
+        let first = self.devices.iter().find(|d| d.connected);
+        let top = match first {
+            _ if !self.bluetooth => fact(BLUETOOTH, "Off", "Not connected", ""),
+            Some(d) => fact(d.icon, &format!("{}%", d.battery), d.name, "Battery"),
+            None => fact(BLUETOOTH, "On", "Nothing connected", ""),
+        };
+        let mut items = vec![
+            top,
+            Item::Line,
+            row(BLUETOOTH, "Bluetooth", on_off(self.bluetooth)),
+        ];
+        if self.bluetooth {
+            items.push(Item::Heading("Your devices".into()));
+            for d in &self.devices {
+                let note = if d.connected {
+                    format!("Connected, {}%", d.battery)
+                } else {
+                    "Not connected".into()
+                };
+                items.push(row(d.icon, d.name, &note));
+            }
+        }
+        panel("Bluetooth", usize::from(self.bluetooth), items, "Use")
+    }
+
+    fn display_panel(&self) -> Panel {
+        let top = Fact {
+            icon: SUN,
+            large: format!("{:.0}%", self.light * 100.),
+            name: "Built-in screen".into(),
+            note: "1920 × 1080".into(),
+            level: Some(self.light),
+            dim: false,
+        };
+        let mut items = vec![Item::Fact(top), Item::Heading("Size of everything".into())];
+        for (i, name) in SIZES.into_iter().enumerate() {
+            items.push(Item::Row(Row {
+                icon: None,
+                name: name.into(),
+                note: if i == self.size { "In use" } else { "" }.into(),
+                key: None,
+                level: None,
+            }));
+        }
+        Panel {
+            keys: vec![
+                key("←→", "Brightness"),
+                key("Enter", "Use"),
+                key("Tab", "Next"),
+                key("Esc", "Close"),
+            ],
+            ..panel("Display", self.size, items, "")
+        }
+    }
+
+    fn notices_panel(&self) -> Panel {
+        let mut items: Vec<_> = self
+            .notices
+            .iter()
+            .map(|(icon, words, when)| row(*icon, words, when))
+            .collect();
+        if items.is_empty() {
+            items.push(Item::Info("Nothing new".into(), String::new()));
+        } else {
+            items.push(Item::Line);
+            items.push(Item::Row(Row {
+                icon: None,
+                ..Row::new(' ', "Clear all", 'c')
+            }));
+        }
+        panel("Notifications", 0, items, "Clear")
+    }
+
+    fn usb_panel(&self) -> Panel {
+        let items = if self.ejected {
+            vec![fact(USB, "Safe", "Holiday photos", "You can unplug it now")]
+        } else {
+            vec![
+                fact(USB, "12 GB", "Holiday photos", "Free of 64 GB"),
+                Item::Line,
+                Item::Row(Row::new(FOLDER, "Open", 'o')),
+                Item::Row(Row::new(EJECT, "Eject", 'e')),
+            ]
+        };
+        panel("USB drive", 0, items, "Choose")
+    }
+
     fn sound_panel(&self) -> Panel {
         let row = |icon, name: &str, note: String, level| {
             Item::Row(Row {
@@ -336,7 +579,12 @@ impl Bar {
             start: self.output,
             width: 412.,
             items,
-            keys: vec![key("←→", "Volume"), key("M", "Mute"), key("Esc", "Close")],
+            keys: vec![
+                key("←→", "Volume"),
+                key("M", "Mute"),
+                key("Tab", "Next"),
+                key("Esc", "Close"),
+            ],
         }
     }
 }
@@ -380,13 +628,32 @@ impl Bar {
         let care = if self.care { "On" } else { "Off" };
         items.push(row("Stop charging at 80%", care));
         items.push(Item::Info("Battery health".into(), "91%".into()));
-        Panel {
-            title: "Battery".into(),
-            width: 412.,
-            items,
-            start: self.mode,
-            keys: vec![key("↑↓", "Move"), key("Enter", "Use"), key("Esc", "Close")],
-        }
+        panel("Battery", self.mode, items, "Use")
+    }
+}
+
+fn fact(icon: char, large: &str, name: &str, note: &str) -> Item {
+    Item::Fact(Fact {
+        icon,
+        large: large.into(),
+        name: name.into(),
+        note: note.into(),
+        level: None,
+        dim: false,
+    })
+}
+
+fn panel(title: &str, start: usize, items: Vec<Item>, enter: &str) -> Panel {
+    let mut keys = vec![key("Tab", "Next"), key("Esc", "Close")];
+    if items.iter().any(|item| matches!(item, Item::Row(_))) {
+        keys.splice(0..0, [key("↑↓", "Move"), key("Enter", enter)]);
+    }
+    Panel {
+        title: title.into(),
+        width: 412.,
+        items,
+        start,
+        keys,
     }
 }
 
@@ -407,7 +674,11 @@ fn power() -> Panel {
             Item::Row(Row::new(RESTART, "Restart", 'r')),
             Item::Row(Row::new(POWER, "Shut down", 'p')),
         ],
-        keys: vec![key("Enter", "Choose"), key("Esc", "Close")],
+        keys: vec![
+            key("Enter", "Choose"),
+            key("Tab", "Next"),
+            key("Esc", "Close"),
+        ],
     }
 }
 
@@ -422,49 +693,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
     let (mut painter, mut app, theme) = (painter(), Bar::default(), Theme::default());
     app.tick();
-    app.open = Some(Open::Settings);
-    for popup in [false, true] {
-        let cells = painter.cells(scale, if popup { ROW } else { BAR });
-        let pad = if popup { (PAD * scale) as u32 } else { 0 };
-        let (cols, rows) = if popup {
-            app.open().unwrap()
-        } else {
-            ((1280. * scale) as u16 / cells.wide as u16, 1)
-        };
-        let (width, height) = (
-            u32::from(cols) * cells.wide + pad * 2,
-            u32::from(rows) * cells.high + pad * 2,
-        );
-        let mut grid = Buffer::empty(Rect::new(0, 0, cols, rows));
-        frame(&mut grid, theme, &mut Memory::default(), None, |ui| {
-            if popup { app.popup(ui) } else { app.bar(ui) }
-        });
-        let mut bytes = vec![0; (width * height * 4) as usize];
-        painter.paint(
-            &grid,
-            &theme,
-            cells,
-            (pad, pad),
-            popup,
-            &mut Canvas {
-                bytes: &mut bytes,
-                width,
-                height,
-            },
-        );
-        let name = if popup { "popup" } else { "bar" };
-        save(
-            &format!("{folder}/{name}-{scale}.ppm"),
-            width,
-            height,
-            &bytes,
-        )?;
-    }
+    let cells = painter.cells(scale, BAR);
+    let cols = (1280. * scale) as u16 / cells.wide as u16;
+    let (width, height) = (u32::from(cols) * cells.wide, cells.high);
+    let mut grid = Buffer::empty(Rect::new(0, 0, cols, 1));
+    frame(&mut grid, theme, &mut Memory::default(), None, |ui| {
+        app.bar(ui)
+    });
+    let mut bytes = vec![0; (width * height * 4) as usize];
+    let mut canvas = Canvas {
+        bytes: &mut bytes,
+        width,
+        height,
+    };
+    painter.paint(&grid, &theme, cells, (0, 0), false, &mut canvas);
+    save(&format!("{folder}/bar-{scale}.ppm"), width, height, &bytes)?;
     // The last one is as it would be on a short screen, scrolled part of the way.
     for (name, panel, short, from) in [
-        ("power", power(), 0., 0.),
-        ("sound", app.sound_panel(), 0., 0.),
-        ("battery", app.battery_panel(), 0., 0.),
+        ("usb", app.panel_for(Open::Usb), 0., 0.),
+        ("notifications", app.panel_for(Open::Notices), 0., 0.),
+        ("battery", app.panel_for(Open::Battery), 0., 0.),
+        ("display", app.panel_for(Open::Display), 0., 0.),
+        ("sound", app.panel_for(Open::Sound), 0., 0.),
+        ("wifi", app.panel_for(Open::Wifi), 0., 0.),
+        ("bluetooth", app.panel_for(Open::Bluetooth), 0., 0.),
+        ("power", app.panel_for(Open::Power), 0., 0.),
         ("battery-short", app.battery_panel(), 200., 90.),
     ] {
         let (width, height) = panel.size();

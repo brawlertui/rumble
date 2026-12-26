@@ -473,8 +473,6 @@ impl Painter {
             row_number += 1;
             if on {
                 fill(to, EDGE, y, wide - EDGE * 2., HIGH, t.chosen);
-                let (top, c) = (real(y), rgb(t.accent, t.accent));
-                to.block(thin, top, real(2.), real(y + HIGH) - top, c);
             }
             let mut x = SIDE;
             if let Some(icon) = row.icon {
@@ -590,10 +588,6 @@ impl Painter {
                     "┐" => [1, 0, 0, 1],
                     "└" => [0, 1, 1, 0],
                     "┘" => [1, 0, 1, 0],
-                    "▎" => {
-                        to.block(px, py, (2. * cells.scale).round() as u32, cells.high, ink);
-                        continue;
-                    }
                     "█" => {
                         to.block(px, py, cells.wide, cells.high, ink);
                         continue;
