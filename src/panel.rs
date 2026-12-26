@@ -58,11 +58,32 @@ pub struct Fact {
     pub dim: bool,
 }
 
+/// One bar for each stretch of time, up to now.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Chart {
+    pub title: String,
+    /// What a bright bar means.
+    pub bright: String,
+    /// Words under the first bar and the last.
+    pub ends: (String, String),
+    pub bars: Vec<Bar>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bar {
+    /// How tall, from 0 to 1, or nothing if it isn't known.
+    pub level: Option<f32>,
+    pub bright: bool,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Item {
     Fact(Fact),
     /// A line, and small words saying what comes next.
     Heading(String),
+    Chart(Chart),
+    /// A name and a fact about it, which can't be chosen.
+    Info(String, String),
     Row(Row),
     /// A thin line between groups.
     Line,
@@ -73,6 +94,8 @@ pub struct Panel {
     pub title: String,
     pub width: f32,
     pub items: Vec<Item>,
+    /// The row that is lit when the panel opens.
+    pub start: usize,
     /// Each key and what it does, along the bottom.
     pub keys: Vec<(String, String)>,
 }
@@ -111,6 +134,9 @@ pub(crate) const STEP: f32 = 0.05;
 const TRACK: f32 = 120.;
 const AFTER: f32 = 44.;
 pub(crate) const LARGE: f32 = 40.;
+/// How tall a chart's tallest bar is.
+pub(crate) const TALL: f32 = 56.;
+const HEADING: f32 = 49.;
 
 pub(crate) const EDGE: f32 = 1.;
 pub(crate) const HEAD: f32 = 32.;
@@ -222,8 +248,9 @@ fn high(item: &Item) -> f32 {
     match item {
         Item::Fact(fact) if fact.level.is_some() => 78.,
         Item::Fact(_) => 56.,
-        Item::Heading(_) => 49.,
-        Item::Row(_) => HIGH,
+        Item::Heading(_) => HEADING,
+        Item::Chart(_) => HEADING + TALL + 20.,
+        Item::Row(_) | Item::Info(..) => HIGH,
         Item::Line => 9.,
     }
 }
@@ -241,6 +268,7 @@ mod tests {
                 Item::Line,
                 Item::Row(Row::new(' ', "Restart", 'r')),
             ],
+            start: 0,
             keys: Vec::new(),
         }
     }
@@ -274,6 +302,31 @@ mod tests {
         assert_eq!(p.row_at(20., top + HIGH + 9.), Some(1));
         assert_eq!(p.row_at(301., top), None);
         assert_eq!(p.row_at(20., p.size().1 - 5.), None, "the keys");
+    }
+
+    #[test]
+    fn facts_and_charts_are_never_chosen() {
+        let chart = Chart {
+            title: "Today".into(),
+            bright: String::new(),
+            ends: Default::default(),
+            bars: Vec::new(),
+        };
+        let p = Panel {
+            items: vec![
+                Item::Chart(chart),
+                Item::Info("Health".into(), "91%".into()),
+                Item::Row(Row::new(' ', "Balanced", 'b')),
+            ],
+            ..panel()
+        };
+        let mut at = 0;
+        p.key(&mut at, Input::Down);
+        assert_eq!(at, 0, "there is only one row");
+        let tops: Vec<_> = p.places().map(|(y, _)| y).collect();
+        assert_eq!(p.row_at(20., tops[0] + 60.), None);
+        assert_eq!(p.row_at(20., tops[1] + 5.), None);
+        assert_eq!(p.row_at(20., tops[2] + 5.), Some(0));
     }
 
     #[test]

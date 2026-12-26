@@ -4,7 +4,7 @@ mod paint;
 mod panel;
 pub use desktop::run;
 pub use paint::{Canvas, Cells, Painter, icon};
-pub use panel::{Act, Fact, Item, Panel, Row, Size};
+pub use panel::{Act, Bar, Chart, Fact, Item, Panel, Row, Size};
 use std::time::Duration;
 
 pub const BAR: f32 = 30.;

@@ -3,7 +3,7 @@
 //! Show it: `cargo run --example bar`
 //! Or draw it into picture files, with no desktop: `cargo run --example bar -- FOLDER SCALE`
 use gristle::{Buffer, Memory, Rect, Theme, Ui, frame, line};
-use rumble::{Act, App, BAR, Canvas, Fact, Item, PAD, Painter, Panel, ROW, Row, icon};
+use rumble::{Act, App, BAR, Canvas, Chart, Fact, Item, PAD, Painter, Panel, ROW, Row, icon};
 use std::time::Duration;
 
 macro_rules! icons {
@@ -55,6 +55,7 @@ const SILENT: char = icon(16);
 enum Open {
     Settings,
     Sound,
+    Battery,
     Power,
 }
 
@@ -65,6 +66,14 @@ struct Voice {
     level: f32,
     muted: bool,
 }
+
+const MODES: [&str; 3] = ["Power saver", "Balanced", "Performance"];
+/// How full the battery was, hour by hour, and when it was plugged in. Nothing where it was off.
+const HOURS: [i32; 24] = [
+    96, 91, 85, 80, 74, 69, 63, 58, 58, 57, -1, -1, -1, 55, 62, 74, 86, 97, 100, 100, 96, 92, 87,
+    82,
+];
+const PLUGGED: std::ops::Range<usize> = 14..20;
 
 const OUTPUTS: [(char, &str); 2] = [
     (SOUND, "Built-in speakers"),
@@ -79,6 +88,8 @@ struct Bar {
     output: usize,
     apps: Vec<Voice>,
     mic: bool,
+    mode: usize,
+    care: bool,
     light: u16,
     wifi: bool,
     night: bool,
@@ -94,6 +105,8 @@ impl Default for Bar {
             output: 0,
             apps: vec![voice(RADIO, "Radio", 0.7), voice(WINDOW, "Chromium", 0.35)],
             mic: false,
+            mode: 1,
+            care: false,
             light: 65,
             wifi: true,
             night: false,
@@ -155,10 +168,8 @@ impl App for Bar {
         let mut x = all.width;
         for (words, opens) in [
             (format!("{POWER} "), Some(Open::Power)),
-            (
-                format!("{WIFI}  {BLUETOOTH}  {BATTERY}  82%"),
-                Some(Open::Settings),
-            ),
+            (format!("{BATTERY}  82%"), Some(Open::Battery)),
+            (format!("{WIFI}  {BLUETOOTH} "), Some(Open::Settings)),
             (format!("{sound} "), Some(Open::Sound)),
             (format!("{BELL}  {SUN}"), None),
         ] {
@@ -232,11 +243,20 @@ impl App for Bar {
         match self.open? {
             Open::Settings => None,
             Open::Sound => Some(self.sound_panel()),
+            Open::Battery => Some(self.battery_panel()),
             Open::Power => Some(power()),
         }
     }
 
     fn act(&mut self, act: Act) {
+        if self.open == Some(Open::Battery) {
+            match act {
+                Act::Picked(row) if row < MODES.len() => self.mode = row,
+                Act::Picked(_) => self.care = !self.care,
+                _ => {}
+            }
+            return;
+        }
         if self.open != Some(Open::Sound) {
             // Only an example, so nothing really happens.
             if let Act::Picked(_) = act {
@@ -313,9 +333,59 @@ impl Bar {
         items.push(row(icon, "Built-in microphone", note.into(), None));
         Panel {
             title: "Sound".into(),
+            start: self.output,
             width: 412.,
             items,
             keys: vec![key("←→", "Volume"), key("M", "Mute"), key("Esc", "Close")],
+        }
+    }
+}
+
+impl Bar {
+    fn battery_panel(&self) -> Panel {
+        let row = |name: &str, note: &str| {
+            Item::Row(Row {
+                icon: None,
+                name: name.into(),
+                note: note.into(),
+                key: None,
+                level: None,
+            })
+        };
+        let bars = HOURS.iter().enumerate().map(|(i, &full)| rumble::Bar {
+            level: (full >= 0).then_some(full as f32 / 100.),
+            bright: PLUGGED.contains(&i),
+        });
+        let mut items = vec![
+            Item::Fact(Fact {
+                icon: BATTERY,
+                large: "82%".into(),
+                name: "About 4 h 10 min left".into(),
+                note: "Using 7.2 W".into(),
+                level: None,
+                dim: false,
+            }),
+            Item::Chart(Chart {
+                title: "Last 24 hours".into(),
+                bright: "Plugged in".into(),
+                ends: ("Yesterday".into(), "Now".into()),
+                bars: bars.collect(),
+            }),
+            Item::Heading("Power mode".into()),
+        ];
+        for (i, name) in MODES.into_iter().enumerate() {
+            items.push(row(name, if i == self.mode { "In use" } else { "" }));
+        }
+        items.push(Item::Heading("Battery care".into()));
+        let care = if self.care { "On" } else { "Off" };
+        items.push(row("Stop charging at 80%", care));
+        items.push(Item::Info("Battery health".into(), "91%".into()));
+        Panel {
+            title: "Battery".into(),
+            width: 412.,
+            items,
+            start: self.mode,
+            keys: vec![key("↑↓", "Move"), key("Enter", "Use"), key("Esc", "Close")],
         }
     }
 }
@@ -327,6 +397,7 @@ fn key(key: &str, what: &str) -> (String, String) {
 fn power() -> Panel {
     Panel {
         title: "Power".into(),
+        start: 0,
         width: 300.,
         items: vec![
             Item::Row(Row::new(LOCK, "Lock", 'l')),
@@ -389,7 +460,11 @@ fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
             &bytes,
         )?;
     }
-    for (name, panel) in [("power", power()), ("sound", app.sound_panel())] {
+    for (name, panel) in [
+        ("power", power()),
+        ("sound", app.sound_panel()),
+        ("battery", app.battery_panel()),
+    ] {
         let (width, height) = panel.size();
         let (width, height) = (
             (width * scale).round() as u32,
@@ -398,7 +473,7 @@ fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
         let mut bytes = vec![0; (width * height * 4) as usize];
         painter.panel(
             &panel,
-            0,
+            panel.start,
             &theme,
             scale,
             &mut Canvas {

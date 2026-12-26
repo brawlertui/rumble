@@ -1,5 +1,5 @@
 //! Turns a grid of characters into pixels.
-use crate::panel::{EDGE, FOOT, HEAD, HIGH, Item, LARGE, Panel, SIDE, Size};
+use crate::panel::{Chart, EDGE, FOOT, HEAD, HIGH, Item, LARGE, Panel, SIDE, Size, TALL};
 use cosmic_text::{
     Attrs, Buffer as Text, Color as Ink, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
@@ -87,6 +87,15 @@ impl Canvas<'_> {
             }
         }
     }
+}
+
+/// A colour part of the way from one to another.
+fn mix(from: Color, to: Color, part: f32) -> [u8; 3] {
+    let (from, to) = (rgb(from, from), rgb(to, to));
+    std::array::from_fn(|i| {
+        let (a, b) = (f32::from(from[i]), f32::from(to[i]));
+        (a + (b - a) * part).round() as u8
+    })
 }
 
 impl Canvas<'_> {
@@ -225,6 +234,46 @@ impl Painter {
         wide
     }
 
+    /// A chart's bars, and the words around them. Its title is drawn like any other heading.
+    fn chart(&mut self, chart: &Chart, wide: f32, y: f32, t: &Theme, s: f32, to: &mut Canvas) {
+        let real = |n: f32| (n * s).round() as u32;
+        let (plain, bright) = (mix(t.window, t.quiet, 0.3), mix(t.window, t.quiet, 0.73));
+        let mut small = |words: &str, right: bool, y: f32, to: &mut Canvas| {
+            let w = self.words(words, Size::Small, t.quiet, s, (0., 0., 16.), None);
+            let x = if right { wide - SIDE - w } else { SIDE };
+            self.words(words, Size::Small, t.quiet, s, (x, y, 16.), Some(to));
+            x
+        };
+        if !chart.bright.is_empty() {
+            let x = small(&chart.bright, true, y + 25., to) - 14.;
+            to.block(real(x), real(y + 29.), real(8.), real(8.), bright);
+        }
+        let bottom = y + 49. + TALL;
+        small(&chart.ends.0, false, bottom + 4., to);
+        small(&chart.ends.1, true, bottom + 4., to);
+
+        let gap = 3.;
+        let each = (wide - SIDE * 2. + gap) / chart.bars.len().max(1) as f32;
+        for (i, bar) in chart.bars.iter().enumerate() {
+            let left = real(SIDE + each * i as f32);
+            // The same gap every time, wherever the bars fall on the screen's dots.
+            let width = (real(SIDE + each * (i + 1) as f32) - left)
+                .saturating_sub(real(gap))
+                .max(1);
+            let c = match bar.level {
+                None => rgb(t.edge, t.edge),
+                Some(_) if i + 1 == chart.bars.len() => rgb(t.accent, t.accent),
+                Some(_) if bar.bright => bright,
+                Some(_) => plain,
+            };
+            let level = bar.level.unwrap_or(0.).clamp(0., 1.);
+            let end = real(bottom);
+            // Always a sliver, so that empty and unknown can still be seen.
+            let high = (end - real(bottom - TALL * level)).max(real(1.).max(1));
+            to.block(left, end - high, width, high, c);
+        }
+    }
+
     /// The words, cut short with a "…" if they need more room than there is.
     fn fit(&mut self, words: &str, size: Size, scale: f32, most: f32) -> String {
         // Names come from devices and other apps, and must stay on one line.
@@ -316,11 +365,23 @@ impl Painter {
                     line(to, y + 4.);
                     continue;
                 }
-                Item::Heading(words) => {
+                Item::Heading(words) | Item::Chart(Chart { title: words, .. }) => {
                     line(to, y + 12.);
                     let words = words.to_uppercase();
                     let at = (SIDE, y + 25., 16.);
                     self.words(&words, Size::Small, t.quiet, scale, at, Some(to));
+                    if let Item::Chart(chart) = item {
+                        self.chart(chart, wide, y, t, scale, to);
+                    }
+                    continue;
+                }
+                Item::Info(name, note) => {
+                    let w = self.words(note, Size::Small, t.quiet, scale, (0., 0., HIGH), None);
+                    let name = self.fit(name, Size::Normal, scale, wide - SIDE * 2. - w - 12.);
+                    let at = (SIDE, y, HIGH);
+                    self.words(&name, Size::Normal, t.text, scale, at, Some(to));
+                    let at = (wide - SIDE - w, y, HIGH);
+                    self.words(note, Size::Small, t.quiet, scale, at, Some(to));
                     continue;
                 }
                 Item::Fact(fact) => {
@@ -558,6 +619,7 @@ mod tests {
         let theme = Theme::default();
         let panel = Panel {
             title: "Title".into(),
+            start: 0,
             width: 200.,
             items: ["One", "Two"]
                 .map(|name| Item::Row(crate::Row::new(' ', name, 'x')))

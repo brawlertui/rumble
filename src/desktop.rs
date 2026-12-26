@@ -201,11 +201,13 @@ impl Client {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         }
         layer.commit();
+        let panel = popup.and_then(|_| self.app.panel());
+        let chosen = panel.map_or(0, |panel| panel.start);
         self.windows.push(Window {
             layer,
             screen,
             popup,
-            chosen: 0,
+            chosen,
             drawn: None,
             exact,
             size: (0, 0),
@@ -241,8 +243,9 @@ impl Client {
     /// Open or close the pop-up, so that it agrees with what the app wants.
     fn match_popup(&mut self, q: &Q) {
         let want = self.wanted();
+        let panel = self.app.panel();
         // The same panel with more or fewer rows stays open.
-        if let (Some(Popup::Panel(wide, high)), Some(panel)) = (want, self.app.panel()) {
+        if let (Some(Popup::Panel(wide, high)), Some(panel)) = (want, &panel) {
             for w in &mut self.windows {
                 let same = w.drawn.as_ref().is_some_and(|d| d.0.title == panel.title);
                 if same && w.popup.is_some() && w.popup != want {
@@ -252,8 +255,14 @@ impl Client {
                 }
             }
         }
-        self.windows
-            .retain(|w| w.popup.is_none() || w.popup == want);
+        self.windows.retain(|w| {
+            // Two different panels can be the same size.
+            let other = match (&w.drawn, &panel) {
+                (Some((old, _)), Some(new)) => old.title != new.title,
+                _ => false,
+            };
+            w.popup.is_none() || (w.popup == want && !other)
+        });
         if want.is_some() && !self.windows.iter().any(|w| w.popup.is_some()) {
             let bar = self
                 .windows
