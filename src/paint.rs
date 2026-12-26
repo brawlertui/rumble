@@ -1,4 +1,5 @@
 //! Turns a grid of characters into pixels.
+use crate::panel::{Chart, EDGE, FOOT, HEAD, HIGH, Item, LARGE, Panel, SIDE, Size, TALL};
 use cosmic_text::{
     Attrs, Buffer as Text, Color as Ink, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
@@ -40,6 +41,7 @@ pub struct Painter {
     seen: HashMap<(String, bool, u32, u32), Vec<Dot>>,
     font: String,
     size: f32,
+    solid: f32,
 }
 
 pub struct Canvas<'a> {
@@ -66,16 +68,43 @@ impl Canvas<'_> {
             let old = u32::from(self.bytes[at + i]);
             self.bytes[at + i] = ((u32::from(new) * a + old * (255 - a) + 127) / 255) as u8;
         }
-        self.bytes[at + 3] = 255;
+        let old = u32::from(self.bytes[at + 3]);
+        self.bytes[at + 3] = (a + (old * (255 - a) + 127) / 255) as u8;
     }
 
     fn block(&mut self, x: u32, y: u32, w: u32, h: u32, c: [u8; 3]) {
+        self.back(x, y, w, h, c, 1.);
+    }
+
+    /// A background, which lets some of what's behind the window through unless `solid` is 1.
+    fn back(&mut self, x: u32, y: u32, w: u32, h: u32, c: [u8; 3], solid: f32) {
+        // Wayland wants colours already dimmed by how solid they are.
+        let [r, g, b, a] = [c[0], c[1], c[2], 255].map(|n| (f32::from(n) * solid).round() as u8);
         for row in y..(y + h).min(self.height) {
             for col in x..(x + w).min(self.width) {
                 let at = (row as usize * self.width as usize + col as usize) * 4;
-                self.bytes[at..at + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
+                self.bytes[at..at + 4].copy_from_slice(&[b, g, r, a]);
             }
         }
+    }
+}
+
+/// A colour part of the way from one to another.
+fn mix(from: Color, to: Color, part: f32) -> [u8; 3] {
+    let (from, to) = (rgb(from, from), rgb(to, to));
+    std::array::from_fn(|i| {
+        let (a, b) = (f32::from(from[i]), f32::from(to[i]));
+        (a + (b - a) * part).round() as u8
+    })
+}
+
+impl Canvas<'_> {
+    fn edge(&mut self, thin: u32, c: [u8; 3]) {
+        let (width, height) = (self.width, self.height);
+        self.block(0, 0, width, thin, c);
+        self.block(0, height.saturating_sub(thin), width, thin, c);
+        self.block(0, 0, thin, height, c);
+        self.block(width.saturating_sub(thin), 0, thin, height, c);
     }
 }
 
@@ -93,7 +122,14 @@ impl Painter {
             seen: HashMap::new(),
             font: font.into(),
             size,
+            solid: 1.,
         }
+    }
+
+    /// How solid backgrounds are, from 0 to 1. Words, icons and lines always stay solid.
+    pub fn solid(mut self, solid: f32) -> Self {
+        self.solid = solid.clamp(0., 1.);
+        self
     }
 
     pub fn cells(&mut self, scale: f32, row: f32) -> Cells {
@@ -166,6 +202,295 @@ impl Painter {
         &self.seen[&key]
     }
 
+    /// Words on one line, halfway down a space `high` pixels tall. Gives back how wide they are.
+    fn words(
+        &mut self,
+        words: &str,
+        size: Size,
+        ink: Color,
+        scale: f32,
+        (x, y, high): (f32, f32, f32),
+        to: Option<&mut Canvas>,
+    ) -> f32 {
+        let high = (high * scale).round();
+        let mut text = self.shape(words, false, size.pixels() * scale, high);
+        let wide = text.layout_runs().map(|r| r.line_w).fold(0., f32::max) / scale;
+        if let Some(to) = to {
+            let (left, top) = ((x * scale).round() as i32, (y * scale).round() as i32);
+            let ink = rgb(ink, ink);
+            text.draw(
+                &mut self.fonts,
+                &mut self.shapes,
+                Ink::rgb(ink[0], ink[1], ink[2]),
+                |x, y, w, h, c| {
+                    for (dx, dy) in
+                        (0..h as i32).flat_map(|dy| (0..w as i32).map(move |dx| (dx, dy)))
+                    {
+                        to.dot(left + x + dx, top + y + dy, [c.r(), c.g(), c.b()], c.a());
+                    }
+                },
+            );
+        }
+        wide
+    }
+
+    /// A chart's bars, and the words around them. Its title is drawn like any other heading.
+    fn chart(&mut self, chart: &Chart, wide: f32, y: f32, t: &Theme, s: f32, to: &mut Canvas) {
+        let real = |n: f32| (n * s).round() as u32;
+        let text = rgb(t.text, t.text);
+        let mut small = |words: &str, right: bool, y: f32, to: &mut Canvas| {
+            let w = self.words(words, Size::Small, t.quiet, s, (0., 0., 16.), None);
+            let x = if right { wide - SIDE - w } else { SIDE };
+            self.words(words, Size::Small, t.quiet, s, (x, y, 16.), Some(to));
+            x
+        };
+        if !chart.marked.is_empty() {
+            let x = small(&chart.marked, true, y + 25., to) - 18.;
+            to.block(real(x), real(y + 33.), real(12.), real(1.).max(1), text);
+        }
+        let bottom = y + 49. + TALL;
+        small(&chart.ends.0, false, bottom + 4., to);
+        small(&chart.ends.1, true, bottom + 4., to);
+
+        // Counted in the screen's own dots, so that every square is the same size.
+        let pitch = real(4.).max(2);
+        let dot = pitch - real(1.).max(1);
+        let (left, right, bottom) = (real(SIDE), real(wide - SIDE), real(bottom));
+        let each = (right - left + pitch) / chart.bars.len().max(1) as u32;
+        let across = (each / pitch).saturating_sub(1).max(1);
+        let rows = (real(TALL) / pitch).max(2);
+        for (i, bar) in chart.bars.iter().rev().enumerate() {
+            // From the right, so that the last bar is always above its words.
+            let Some(x) = (right + pitch).checked_sub(each * (i as u32 + 1)) else {
+                break;
+            };
+            let full = bar
+                .level
+                .map(|n| (n.clamp(0., 1.) * rows as f32).round() as u32);
+            for row in 0..full.unwrap_or(1).max(1) {
+                let up = row as f32 / (rows - 1) as f32;
+                let ink = if up < 0.5 {
+                    mix(t.bad, t.fair, up * 2.)
+                } else {
+                    mix(t.fair, t.good, up * 2. - 1.)
+                };
+                let c = match bar.level {
+                    // One pale row, for a time nothing is known about.
+                    None => text,
+                    Some(_) if bar.marked || i == 0 => ink,
+                    Some(_) => {
+                        let [r, g, b] = ink;
+                        mix(t.window, Color::Rgb(r, g, b), 0.62)
+                    }
+                };
+                for column in 0..across {
+                    let top = bottom - row * pitch - dot;
+                    to.block(x + column * pitch, top, dot, dot, c);
+                }
+            }
+            if bar.marked {
+                // Joined to the next one, if that is marked too.
+                let next = i > 0 && chart.bars[chart.bars.len() - i].marked;
+                let long = if next {
+                    each
+                } else {
+                    across * pitch - (pitch - dot)
+                };
+                to.block(x, bottom + real(2.), long, real(1.).max(1), text);
+            }
+        }
+    }
+
+    /// The words, cut short with a "…" if they need more room than there is.
+    fn fit(&mut self, words: &str, size: Size, scale: f32, most: f32) -> String {
+        // Names come from devices and other apps, and must stay on one line.
+        let mut words: String = words
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let at = (0., 0., HIGH);
+        if self.words(&words, size, Color::Reset, scale, at, None) <= most {
+            return words;
+        }
+        while words.pop().is_some() {
+            let short = format!("{}…", words.trim_end());
+            if self.words(&short, size, Color::Reset, scale, at, None) <= most {
+                return short;
+            }
+        }
+        words
+    }
+
+    fn picture(
+        &self,
+        icon: char,
+        side: f32,
+        ink: Color,
+        scale: f32,
+        at: (f32, f32),
+        to: &mut Canvas,
+    ) {
+        let Some(tree) = u32::from(icon)
+            .checked_sub(ICONS)
+            .and_then(|n| self.icons.get(n as usize))
+        else {
+            return;
+        };
+        let real = (side * scale).round().max(1.) as u32;
+        let mut map = Pixmap::new(real, real).expect("an icon has a size");
+        let grow = real as f32 / tree.size().width().max(tree.size().height());
+        resvg::render(tree, Transform::from_scale(grow, grow), &mut map.as_mut());
+        let (left, top) = ((at.0 * scale).round() as i32, (at.1 * scale).round() as i32);
+        for (i, p) in map.pixels().iter().enumerate() {
+            let (x, y) = (i as i32 % real as i32, i as i32 / real as i32);
+            to.dot(left + x, top + y, rgb(ink, ink), p.alpha());
+        }
+    }
+
+    /// Draw a panel with one row lit up. The canvas should be the panel's size times the scale.
+    pub fn panel(
+        &mut self,
+        panel: &Panel,
+        chosen: usize,
+        theme: &Theme,
+        scale: f32,
+        to: &mut Canvas,
+    ) {
+        let t = theme;
+        let (wide, high) = panel.size();
+        let real = |n: f32| (n * scale).round() as u32;
+        let thin = real(EDGE).max(1);
+        let solid = self.solid;
+        // From one place to another, so that neighbours always meet.
+        let fill = |to: &mut Canvas, x: f32, y: f32, w: f32, h: f32, c: Color| {
+            let (left, top) = (real(x), real(y));
+            let (w, h) = (real(x + w) - left, real(y + h) - top);
+            to.back(left, top, w, h, rgb(c, c), solid);
+        };
+        let line = |to: &mut Canvas, y: f32| {
+            let (width, c) = (to.width, rgb(t.edge, t.edge));
+            to.block(0, real(y), width, thin, c);
+        };
+        fill(to, 0., 0., wide + 1., high + 1., t.window);
+        fill(to, 0., 0., wide, EDGE + HEAD, t.low);
+        line(to, HEAD);
+        let title = panel.title.to_uppercase();
+        self.words(
+            &title,
+            Size::Small,
+            t.quiet,
+            scale,
+            (SIDE, EDGE, HEAD - EDGE),
+            Some(to),
+        );
+
+        let mut row_number = 0;
+        for (y, item) in panel.places() {
+            let row = match item {
+                Item::Row(row) => row,
+                Item::Line => {
+                    line(to, y + 4.);
+                    continue;
+                }
+                Item::Heading(words) | Item::Chart(Chart { title: words, .. }) => {
+                    line(to, y + 12.);
+                    let words = words.to_uppercase();
+                    let at = (SIDE, y + 25., 16.);
+                    self.words(&words, Size::Small, t.quiet, scale, at, Some(to));
+                    if let Item::Chart(chart) = item {
+                        self.chart(chart, wide, y, t, scale, to);
+                    }
+                    continue;
+                }
+                Item::Info(name, note) => {
+                    let w = self.words(note, Size::Small, t.quiet, scale, (0., 0., HIGH), None);
+                    let name = self.fit(name, Size::Normal, scale, wide - SIDE * 2. - w - 12.);
+                    let at = (SIDE, y, HIGH);
+                    self.words(&name, Size::Normal, t.text, scale, at, Some(to));
+                    let at = (wide - SIDE - w, y, HIGH);
+                    self.words(note, Size::Small, t.quiet, scale, at, Some(to));
+                    continue;
+                }
+                Item::Fact(fact) => {
+                    let (y, x) = (y + 10., SIDE + 42.);
+                    let at = (SIDE, y + (LARGE - 28.) / 2.);
+                    self.picture(fact.icon, 28., t.text, scale, at, to);
+                    let at = (x, y, LARGE);
+                    let large = self.words(&fact.large, Size::Large, t.text, scale, at, Some(to));
+                    let most = wide - SIDE - x - large - 16.;
+                    for (words, size, ink, down) in [
+                        (&fact.name, Size::Normal, t.text, 0.),
+                        (&fact.note, Size::Small, t.quiet, 20.),
+                    ] {
+                        let words = self.fit(words, size, scale, most);
+                        let w = self.words(&words, size, ink, scale, (0., 0., 20.), None);
+                        let at = (wide - SIDE - w, y + down, 20.);
+                        self.words(&words, size, ink, scale, at, Some(to));
+                    }
+                    continue;
+                }
+            };
+            let on = row_number == chosen;
+            row_number += 1;
+            if on {
+                fill(to, EDGE, y, wide - EDGE * 2., HIGH, t.chosen);
+                let (top, c) = (real(y), rgb(t.accent, t.accent));
+                to.block(thin, top, real(2.), real(y + HIGH) - top, c);
+            }
+            let mut x = SIDE;
+            if let Some(icon) = row.icon {
+                let ink = if on { t.text } else { t.quiet };
+                self.picture(icon, 16., ink, scale, (x, y + (HIGH - 16.) / 2.), to);
+                x += 26.;
+            }
+            let w = self.words(&row.note, Size::Small, t.quiet, scale, (0., 0., HIGH), None);
+            let track = panel.tracks().find(|t| t.row == Some(row_number - 1));
+            let end = track.map_or(wide - SIDE - w, |t| t.x);
+            let name = self.fit(&row.name, Size::Normal, scale, end - x - 12.);
+            let at = (x, y, HIGH);
+            self.words(&name, Size::Normal, t.text, scale, at, Some(to));
+            self.words(
+                &row.note,
+                Size::Small,
+                t.quiet,
+                scale,
+                (wide - SIDE - w, y, HIGH),
+                Some(to),
+            );
+        }
+
+        let dim = panel
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Fact(fact) if fact.dim));
+        for track in panel.tracks() {
+            let (left, top) = (real(track.x), real(track.y));
+            let high = real(track.y + track.high) - top;
+            let full = if track.row.is_none() && !dim {
+                t.accent
+            } else {
+                t.quiet
+            };
+            for (part, c) in [(1., t.edge), (track.level.clamp(0., 1.), full)] {
+                let end = real(track.x + track.wide * part);
+                to.block(left, top, end - left, high, rgb(c, c));
+            }
+        }
+
+        let top = high - EDGE - FOOT;
+        fill(to, 0., top, wide, FOOT, t.low);
+        line(to, top);
+        let mut x = wide - SIDE;
+        for (key, what) in panel.keys.iter().rev() {
+            for (words, ink, gap) in [(what, t.quiet, 7.), (key, t.text, 18.)] {
+                x -= self.words(words, Size::Small, ink, scale, (0., 0., FOOT), None);
+                self.words(words, Size::Small, ink, scale, (x, top, FOOT), Some(to));
+                x -= gap;
+            }
+        }
+        to.edge(thin, rgb(t.accent, t.accent));
+    }
+
     /// `edge` draws a thin line around the outside, for pop-ups.
     pub fn paint(
         &mut self,
@@ -178,7 +503,8 @@ impl Painter {
     ) {
         let thin = (cells.scale.round() as u32).max(1);
         let (width, height) = (to.width, to.height);
-        to.block(0, 0, width, height, rgb(theme.window, theme.window));
+        let back = rgb(theme.window, theme.window);
+        to.back(0, 0, width, height, back, self.solid);
         let place = |x: u16, y: u16| {
             (
                 from.0 + u32::from(x) * cells.wide,
@@ -190,12 +516,13 @@ impl Painter {
         for y in 0..area.height {
             for x in 0..area.width {
                 let (px, py) = place(x, y);
-                to.block(
+                to.back(
                     px,
                     py,
                     cells.wide,
                     cells.high,
                     rgb(grid[(x, y)].bg, theme.window),
+                    self.solid,
                 );
             }
         }
@@ -274,11 +601,7 @@ impl Painter {
             }
         }
         if edge {
-            let c = rgb(theme.edge, theme.edge);
-            to.block(0, 0, width, thin, c);
-            to.block(0, height - thin, width, thin, c);
-            to.block(0, 0, thin, height, c);
-            to.block(width - thin, 0, thin, height, c);
+            to.edge(thin, rgb(theme.edge, theme.edge));
         }
     }
 }
@@ -316,5 +639,94 @@ mod tests {
             "the line has no gaps"
         );
         assert!(!lit(10, 0) && !lit(10, 19), "and it stays thin");
+    }
+
+    #[test]
+    fn only_a_panels_backgrounds_are_see_through() {
+        let theme = Theme::default();
+        let panel = Panel {
+            title: "Title".into(),
+            start: 0,
+            width: 200.,
+            items: ["One", "Two"]
+                .map(|name| Item::Row(crate::Row::new(' ', name, 'x')))
+                .into(),
+            keys: vec![("Esc".into(), "Close".into())],
+        };
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (w, h) = panel.size();
+            let (width, height) = ((w * scale).round() as u32, (h * scale).round() as u32);
+            let mut bytes = vec![0; (width * height * 4) as usize];
+            let mut to = Canvas {
+                bytes: &mut bytes,
+                width,
+                height,
+            };
+            let mut painter = Painter::new("monospace", 14., &[]).solid(0.95);
+            painter.panel(&panel, 1, &theme, scale, &mut to);
+            let at = |x: u32, y: u32| &bytes[((y * width + x) * 4) as usize..][..4];
+            let y = |n: f32| (n * scale) as u32;
+            let [r, g, b] = rgb(theme.accent, theme.accent);
+            for (x, y) in [
+                (0, 0),
+                (width - 1, 0),
+                (0, height - 1),
+                (width - 1, height - 1),
+            ] {
+                assert_eq!(at(x, y), [b, g, r, 255], "the edge is solid at {scale}");
+            }
+            let second = crate::panel::EDGE + HEAD + crate::panel::GAP + HIGH;
+            let clear = |c| rgb(c, c).map(|n| (f32::from(n) * 0.95).round() as u8);
+            for (y, c) in [
+                (y(second - 5.), theme.window),
+                (y(second + 5.), theme.chosen),
+            ] {
+                let [r, g, b] = clear(c);
+                assert_eq!(at(width - margin(scale), y), [b, g, r, 242]);
+            }
+            assert!(bytes.chunks(4).all(|p| p[3] >= 242), "no holes at {scale}");
+            assert!(
+                bytes.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])),
+                "colours are dimmed to match at {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chart_is_made_of_whole_squares() {
+        let t = Theme::default();
+        let bar = |level, marked| crate::Bar { level, marked };
+        let mut bars = vec![bar(Some(0.5), false); 21];
+        bars.extend([bar(None, false), bar(Some(0.), false), bar(Some(1.), true)]);
+        let chart = Chart {
+            title: String::new(),
+            marked: String::new(),
+            ends: Default::default(),
+            bars,
+        };
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (width, height) = ((412. * scale) as u32, (125. * scale) as u32);
+            let mut bytes = vec![0; (width * height * 4) as usize];
+            let mut to = Canvas {
+                bytes: &mut bytes,
+                width,
+                height,
+            };
+            Painter::new("monospace", 14., &[]).chart(&chart, 412., 0., &t, scale, &mut to);
+            let lit = |x: u32, y: u32| bytes[((y * width + x) * 4 + 3) as usize] > 0;
+            let squares = |from_end: u32| {
+                let x = ((412. - SIDE - 16. * from_end as f32 - 10.) * scale) as u32;
+                let (top, bottom) = ((49. * scale) as u32, (105. * scale) as u32);
+                (top..bottom)
+                    .filter(|&y| lit(x, y) && (y + 1 == bottom || !lit(x, y + 1)))
+                    .count()
+            };
+            assert_eq!([0, 1, 2, 3].map(squares), [14, 1, 1, 7], "at {scale}");
+        }
+    }
+
+    /// A column with nothing written in it.
+    fn margin(scale: f32) -> u32 {
+        (SIDE / 2. * scale) as u32
     }
 }

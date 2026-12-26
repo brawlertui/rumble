@@ -1,0 +1,373 @@
+//! A pop-up laid out in pixels, with three sizes of text, for what a grid of characters can't do.
+use gristle::Input;
+
+/// How big words are.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Size {
+    /// Titles, notes and keys.
+    Small,
+    /// What you can choose.
+    Normal,
+    /// The one fact a panel is about.
+    Large,
+}
+
+impl Size {
+    pub(crate) const fn pixels(self) -> f32 {
+        match self {
+            Size::Small => 12.,
+            Size::Normal => 14.,
+            Size::Large => 34.,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Row {
+    pub icon: Option<char>,
+    pub name: String,
+    pub note: String,
+    /// The letter that chooses this row from anywhere in the panel.
+    pub key: Option<char>,
+    /// How full its slider is, from 0 to 1, if it has one.
+    pub level: Option<f32>,
+}
+
+impl Row {
+    pub fn new(icon: char, name: &str, key: char) -> Self {
+        Self {
+            icon: Some(icon),
+            name: name.into(),
+            note: key.to_uppercase().collect(),
+            key: Some(key),
+            level: None,
+        }
+    }
+}
+
+/// The one thing a panel is about, in large words.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fact {
+    pub icon: char,
+    pub large: String,
+    pub name: String,
+    pub note: String,
+    /// How full its slider is, from 0 to 1, if it has one.
+    pub level: Option<f32>,
+    /// Show the slider without colour, for something that is switched off.
+    pub dim: bool,
+}
+
+/// One bar for each stretch of time, up to now.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Chart {
+    pub title: String,
+    /// What a line under a bar means.
+    pub marked: String,
+    /// Words under the first bar and the last.
+    pub ends: (String, String),
+    pub bars: Vec<Bar>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bar {
+    /// How tall, from 0 to 1, or nothing if it isn't known.
+    pub level: Option<f32>,
+    pub marked: bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Item {
+    Fact(Fact),
+    /// A line, and small words saying what comes next.
+    Heading(String),
+    Chart(Chart),
+    /// A name and a fact about it, which can't be chosen.
+    Info(String, String),
+    Row(Row),
+    /// A thin line between groups.
+    Line,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Panel {
+    pub title: String,
+    pub width: f32,
+    pub items: Vec<Item>,
+    /// The row that is lit when the panel opens.
+    pub start: usize,
+    /// Each key and what it does, along the bottom.
+    pub keys: Vec<(String, String)>,
+}
+
+/// What someone did in a panel. Rows count from 0 and leave out everything else.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Picked(usize),
+    /// A row's slider moved, or the fact's when there is no row. From 0 to 1.
+    Slid(Option<usize>, f32),
+    /// A letter that belongs to no row.
+    Letter(char),
+}
+
+/// A slider, and where it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Track {
+    pub row: Option<usize>,
+    pub x: f32,
+    pub y: f32,
+    pub wide: f32,
+    pub high: f32,
+    pub level: f32,
+}
+
+impl Track {
+    /// How full it would be with its end at `x`.
+    pub fn at(&self, x: f32) -> f32 {
+        ((x - self.x) / self.wide).clamp(0., 1.)
+    }
+}
+
+/// How far one press of a key or one click of a wheel goes.
+pub(crate) const STEP: f32 = 0.05;
+/// A slider in a row, and the room for the words after it.
+const TRACK: f32 = 120.;
+const AFTER: f32 = 44.;
+pub(crate) const LARGE: f32 = 40.;
+/// How tall a chart's tallest bar is.
+pub(crate) const TALL: f32 = 56.;
+const HEADING: f32 = 49.;
+
+pub(crate) const EDGE: f32 = 1.;
+pub(crate) const HEAD: f32 = 32.;
+pub(crate) const FOOT: f32 = 32.;
+pub(crate) const HIGH: f32 = 33.;
+pub(crate) const GAP: f32 = 8.;
+/// From the panel's edge to its words.
+pub(crate) const SIDE: f32 = 16.;
+
+impl Panel {
+    pub fn size(&self) -> (f32, f32) {
+        let items: f32 = self.items.iter().map(high).sum();
+        (self.width, HEAD + GAP + items + GAP + FOOT + EDGE * 2.)
+    }
+
+    /// Everything between the title and the keys, with how far down it starts.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (f32, &Item)> {
+        let mut y = EDGE + HEAD + GAP;
+        self.items.iter().map(move |item| {
+            let top = y;
+            y += high(item);
+            (top, item)
+        })
+    }
+
+    fn rows(&self) -> impl Iterator<Item = (f32, &Row)> {
+        self.places().filter_map(|(y, item)| match item {
+            Item::Row(row) => Some((y, row)),
+            _ => None,
+        })
+    }
+
+    /// Which row is under this point.
+    pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
+        if x < 0. || x >= self.width {
+            return None;
+        }
+        self.rows().position(|(top, _)| y >= top && y < top + HIGH)
+    }
+
+    pub(crate) fn tracks(&self) -> impl Iterator<Item = Track> {
+        let mut rows = 0;
+        self.places().filter_map(move |(top, item)| match item {
+            Item::Fact(fact) => fact.level.map(|level| Track {
+                row: None,
+                x: SIDE,
+                y: top + 10. + LARGE + 12.,
+                wide: self.width - SIDE * 2.,
+                high: 6.,
+                level,
+            }),
+            Item::Row(row) => {
+                rows += 1;
+                row.level.map(|level| Track {
+                    row: Some(rows - 1),
+                    x: self.width - SIDE - AFTER - TRACK,
+                    y: top + (HIGH - 4.) / 2.,
+                    wide: TRACK,
+                    high: 4.,
+                    level,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    /// The slider under this point, with room around it because it is thin.
+    pub(crate) fn track_at(&self, x: f32, y: f32) -> Option<Track> {
+        self.tracks().find(|t| {
+            let middle = t.y + t.high / 2.;
+            (t.x - 8.0..=t.x + t.wide + 8.).contains(&x) && (y - middle).abs() <= 12.
+        })
+    }
+
+    /// Move around with the keys. Left and right move the lit row's slider, or else the fact's.
+    pub fn key(&self, chosen: &mut usize, input: Input) -> Option<Act> {
+        let count = self.rows().count();
+        *chosen = (*chosen).min(count.saturating_sub(1));
+        let slide = |step: f32| {
+            let track = self.tracks().find(|t| t.row == Some(*chosen));
+            let track = track.or_else(|| self.tracks().find(|t| t.row.is_none()))?;
+            // Whole hundredths, so that small errors never add up.
+            let level = ((track.level + step) * 100.).round() / 100.;
+            Some(Act::Slid(track.row, level.clamp(0., 1.)))
+        };
+        match input {
+            Input::Left => return slide(-STEP),
+            Input::Right => return slide(STEP),
+            Input::Char(c) if c != ' ' => {
+                let same = |k: char| k.to_lowercase().eq(c.to_lowercase());
+                let row = self.rows().position(|(_, row)| row.key.is_some_and(same));
+                let Some(row) = row else {
+                    return Some(Act::Letter(c));
+                };
+                *chosen = row;
+                return Some(Act::Picked(row));
+            }
+            _ if count == 0 => {}
+            Input::Down | Input::Next => *chosen = (*chosen + 1) % count,
+            Input::Up | Input::Back => *chosen = (*chosen + count - 1) % count,
+            Input::Enter | Input::Char(_) => return Some(Act::Picked(*chosen)),
+            _ => {}
+        }
+        None
+    }
+}
+
+fn high(item: &Item) -> f32 {
+    match item {
+        Item::Fact(fact) if fact.level.is_some() => 78.,
+        Item::Fact(_) => 56.,
+        Item::Heading(_) => HEADING,
+        Item::Chart(_) => HEADING + TALL + 20.,
+        Item::Row(_) | Item::Info(..) => HIGH,
+        Item::Line => 9.,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panel() -> Panel {
+        Panel {
+            title: "Power".into(),
+            width: 300.,
+            items: vec![
+                Item::Row(Row::new(' ', "Lock", 'l')),
+                Item::Line,
+                Item::Row(Row::new(' ', "Restart", 'r')),
+            ],
+            start: 0,
+            keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn keys_move_and_pick() {
+        let (p, mut at) = (panel(), 0);
+        assert_eq!((p.key(&mut at, Input::Down), at), (None, 1));
+        assert_eq!(
+            (p.key(&mut at, Input::Down), at),
+            (None, 0),
+            "round to the top"
+        );
+        assert_eq!((p.key(&mut at, Input::Up), at), (None, 1));
+        assert_eq!(p.key(&mut at, Input::Enter), Some(Act::Picked(1)));
+        assert_eq!(
+            (p.key(&mut at, Input::Char('L')), at),
+            (Some(Act::Picked(0)), 0)
+        );
+        assert_eq!(p.key(&mut at, Input::Char('x')), Some(Act::Letter('x')));
+        assert_eq!(p.key(&mut at, Input::Right), None, "there is no slider");
+    }
+
+    #[test]
+    fn the_pointer_finds_rows_and_not_lines() {
+        let p = panel();
+        let top = EDGE + HEAD + GAP;
+        assert_eq!(p.row_at(20., top - 1.), None);
+        assert_eq!(p.row_at(20., top), Some(0));
+        assert_eq!(p.row_at(20., top + HIGH + 4.), None, "the line");
+        assert_eq!(p.row_at(20., top + HIGH + 9.), Some(1));
+        assert_eq!(p.row_at(301., top), None);
+        assert_eq!(p.row_at(20., p.size().1 - 5.), None, "the keys");
+    }
+
+    #[test]
+    fn facts_and_charts_are_never_chosen() {
+        let chart = Chart {
+            title: "Today".into(),
+            marked: String::new(),
+            ends: Default::default(),
+            bars: Vec::new(),
+        };
+        let p = Panel {
+            items: vec![
+                Item::Chart(chart),
+                Item::Info("Health".into(), "91%".into()),
+                Item::Row(Row::new(' ', "Balanced", 'b')),
+            ],
+            ..panel()
+        };
+        let mut at = 0;
+        p.key(&mut at, Input::Down);
+        assert_eq!(at, 0, "there is only one row");
+        let tops: Vec<_> = p.places().map(|(y, _)| y).collect();
+        assert_eq!(p.row_at(20., tops[0] + 60.), None);
+        assert_eq!(p.row_at(20., tops[1] + 5.), None);
+        assert_eq!(p.row_at(20., tops[2] + 5.), Some(0));
+    }
+
+    #[test]
+    fn sliders_move_with_keys_and_pointer() {
+        let row = |name: &str, level| {
+            Item::Row(Row {
+                level,
+                ..Row::new(' ', name, name.chars().next().unwrap())
+            })
+        };
+        let p = Panel {
+            items: vec![
+                Item::Fact(Fact {
+                    icon: ' ',
+                    large: "40%".into(),
+                    name: String::new(),
+                    note: String::new(),
+                    level: Some(0.4),
+                    dim: false,
+                }),
+                Item::Heading("Apps".into()),
+                row("Speakers", None),
+                row("Radio", Some(0.98)),
+            ],
+            ..panel()
+        };
+        let (mut first, mut second) = (0, 1);
+        let slid = |row, level| Some(Act::Slid(row, level));
+        assert_eq!(p.key(&mut first, Input::Right), slid(None, 0.45));
+        assert_eq!(p.key(&mut first, Input::Left), slid(None, 0.35));
+        assert_eq!(p.key(&mut second, Input::Right), slid(Some(1), 1.));
+
+        let tracks: Vec<_> = p.tracks().collect();
+        assert_eq!(tracks.len(), 2);
+        for t in tracks {
+            let middle = t.x + t.wide / 2.;
+            assert_eq!(p.track_at(middle, t.y), Some(t));
+            assert_eq!(t.at(middle), 0.5);
+            assert_eq!((t.at(-50.), t.at(900.)), (0., 1.));
+            assert_eq!(p.row_at(middle, t.y), t.row);
+            assert_eq!(p.track_at(middle, t.y + 20.), None);
+        }
+    }
+}
