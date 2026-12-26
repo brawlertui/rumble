@@ -1,5 +1,5 @@
 //! Talks to the compositor: a bar on every screen, and one pop-up.
-use crate::{App, BAR, Canvas, Cells, PAD, Painter, ROW};
+use crate::{App, BAR, Canvas, Cells, PAD, Painter, Panel, ROW};
 use gristle::{Buffer, Input, Memory, Rect, Theme, frame};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use s::{
@@ -40,10 +40,21 @@ use wayland_protocols::wp::{
 
 type Q = QueueHandle<Client>;
 
+/// What the pop-up is made of.
+#[derive(Clone, Copy, PartialEq)]
+enum Popup {
+    Grid(u16, u16),
+    /// Its size, before scaling.
+    Panel(f32, f32),
+}
+
 struct Window {
     layer: LayerSurface,
     screen: WlOutput,
-    popup: bool,
+    popup: Option<Popup>,
+    /// The panel's lit row, and what was last drawn.
+    chosen: usize,
+    drawn: Option<(Panel, usize)>,
     exact: Option<(WpFractionalScaleV1, WpViewport)>,
     size: (u32, u32),
     scale: f32,
@@ -147,7 +158,7 @@ pub fn run(
 }
 
 impl Client {
-    fn add(&mut self, q: &Q, screen: WlOutput, popup: Option<(u16, u16)>, scale: f32) {
+    fn add(&mut self, q: &Q, screen: WlOutput, popup: Option<Popup>, scale: f32) {
         let surface = self.compositor.create_surface(q);
         let exact = self.exact.as_ref().map(|(scales, views)| {
             (
@@ -179,7 +190,9 @@ impl Client {
         self.windows.push(Window {
             layer,
             screen,
-            popup: popup.is_some(),
+            popup,
+            chosen: 0,
+            drawn: None,
             exact,
             size: (0, 0),
             scale,
@@ -189,7 +202,11 @@ impl Client {
         });
     }
 
-    fn popup_size(&mut self, (cols, rows): (u16, u16), scale: f32) -> (u32, u32) {
+    fn popup_size(&mut self, popup: Popup, scale: f32) -> (u32, u32) {
+        let (cols, rows) = match popup {
+            Popup::Grid(cols, rows) => (cols, rows),
+            Popup::Panel(w, h) => return (w.ceil() as u32, h.ceil() as u32),
+        };
         let c = self.painter.cells(scale, ROW);
         let size = |cells: u16, each: u32| {
             ((u32::from(cells) * each) as f32 / scale + PAD * 2.).ceil() as u32
@@ -197,13 +214,22 @@ impl Client {
         (size(cols, c.wide), size(rows, c.high))
     }
 
+    fn wanted(&self) -> Option<Popup> {
+        match self.app.panel() {
+            Some(panel) => {
+                let (w, h) = panel.size();
+                Some(Popup::Panel(w, h))
+            }
+            None => self.app.open().map(|(cols, rows)| Popup::Grid(cols, rows)),
+        }
+    }
+
     /// Open or close the pop-up, so that it agrees with what the app wants.
     fn match_popup(&mut self, q: &Q) {
-        let want = self.app.open();
-        let have = self.windows.iter().any(|w| w.popup);
-        if want.is_none() {
-            self.windows.retain(|w| !w.popup);
-        } else if !have {
+        let want = self.wanted();
+        self.windows
+            .retain(|w| w.popup.is_none() || w.popup == want);
+        if want.is_some() && !self.windows.iter().any(|w| w.popup.is_some()) {
             let bar = self
                 .windows
                 .iter()
@@ -217,9 +243,8 @@ impl Client {
 
     /// Cell sizes, how many fit, and where the first one starts.
     fn measure(&mut self, i: usize) -> (Cells, Rect, (u32, u32), (u32, u32)) {
-        let Window {
-            size, scale, popup, ..
-        } = self.windows[i];
+        let Window { size, scale, .. } = self.windows[i];
+        let popup = self.windows[i].popup.is_some();
         let real = |n: u32| (n as f32 * scale).round() as u32;
         let (w, h) = (real(size.0), real(size.1));
         let mut cells = self.painter.cells(scale, if popup { ROW } else { BAR });
@@ -241,6 +266,14 @@ impl Client {
         if self.windows[i].size.0 == 0 {
             return;
         }
+        if let Some(Popup::Panel(..)) = self.windows[i].popup {
+            if let Some(panel) = self.app.panel()
+                && let Some(row) = panel.key(&mut self.windows[i].chosen, input)
+            {
+                self.app.picked(row);
+            }
+            return;
+        }
         let area = self.measure(i).1;
         let Self {
             windows,
@@ -250,7 +283,7 @@ impl Client {
         } = self;
         let w = &mut windows[i];
         w.grid.resize(area);
-        let popup = w.popup;
+        let popup = w.popup.is_some();
         frame(&mut w.grid, *theme, &mut w.memory, Some(input), |ui| {
             if popup { app.popup(ui) } else { app.bar(ui) }
         });
@@ -271,13 +304,26 @@ impl Client {
                 ..
             } = self;
             let w = &mut windows[i];
-            let popup = w.popup;
-            w.grid.resize(area);
-            frame(&mut w.grid, *theme, &mut w.memory, None, |ui| {
-                if popup { app.popup(ui) } else { app.bar(ui) }
-            });
-            if w.shown.as_ref() == Some(&w.grid) {
-                continue;
+            let popup = w.popup.is_some();
+            let panel = match w.popup {
+                Some(Popup::Panel(..)) => match app.panel() {
+                    Some(panel) => Some((panel, w.chosen)),
+                    None => continue,
+                },
+                _ => None,
+            };
+            if panel.is_some() {
+                if w.drawn == panel {
+                    continue;
+                }
+            } else {
+                w.grid.resize(area);
+                frame(&mut w.grid, *theme, &mut w.memory, None, |ui| {
+                    if popup { app.popup(ui) } else { app.bar(ui) }
+                });
+                if w.shown.as_ref() == Some(&w.grid) {
+                    continue;
+                }
             }
             let (buffer, bytes) = match pool.create_buffer(
                 width as i32,
@@ -291,18 +337,16 @@ impl Client {
                     continue;
                 }
             };
-            painter.paint(
-                &w.grid,
-                theme,
-                cells,
-                from,
-                popup,
-                &mut Canvas {
-                    bytes,
-                    width,
-                    height,
-                },
-            );
+            let mut canvas = Canvas {
+                bytes,
+                width,
+                height,
+            };
+            if let Some((panel, chosen)) = &panel {
+                painter.panel(panel, *chosen, theme, w.scale, &mut canvas);
+            } else {
+                painter.paint(&w.grid, theme, cells, from, popup, &mut canvas);
+            }
             let surface = w.layer.wl_surface();
             if let Some((_, view)) = &w.exact {
                 view.set_destination(w.size.0 as i32, w.size.1 as i32);
@@ -312,6 +356,7 @@ impl Client {
             surface.damage_buffer(0, 0, width as i32, height as i32);
             if buffer.attach_to(surface).is_ok() {
                 w.layer.commit();
+                w.drawn = panel;
                 w.shown = Some(w.grid.clone());
             }
         }
@@ -330,8 +375,9 @@ impl Client {
         }
         self.windows[i].scale = scale;
         self.windows[i].shown = None;
-        if let (true, Some(cells)) = (self.windows[i].popup, self.app.open()) {
-            let (w, h) = self.popup_size(cells, scale);
+        self.windows[i].drawn = None;
+        if let Some(popup) = self.windows[i].popup {
+            let (w, h) = self.popup_size(popup, scale);
             self.windows[i].layer.set_size(w, h);
             self.windows[i].layer.commit();
         }
@@ -340,7 +386,11 @@ impl Client {
 
 impl LayerShellHandler for Client {
     fn closed(&mut self, _: &Connection, _: &Q, layer: &LayerSurface) {
-        if self.windows.iter().any(|w| w.popup && w.layer == *layer) {
+        if self
+            .windows
+            .iter()
+            .any(|w| w.popup.is_some() && w.layer == *layer)
+        {
             self.app.close();
         }
         self.windows.retain(|w| w.layer != *layer);
@@ -356,6 +406,7 @@ impl LayerShellHandler for Client {
         if let Some(w) = self.windows.iter_mut().find(|w| w.layer == *layer) {
             w.size = e.new_size;
             w.shown = None;
+            w.drawn = None;
         }
     }
 }
@@ -386,7 +437,11 @@ impl PointerHandler for Client {
                     continue;
                 }
                 PointerEventKind::Press { button: 0x110, .. } => true,
-                PointerEventKind::Motion { .. } if self.held => false,
+                PointerEventKind::Motion { .. }
+                    if self.held || matches!(self.windows[i].popup, Some(Popup::Panel(..))) =>
+                {
+                    false
+                }
                 PointerEventKind::Release { button: 0x110, .. } => {
                     self.held = false;
                     continue;
@@ -394,6 +449,16 @@ impl PointerHandler for Client {
                 _ => continue,
             };
             if self.windows[i].size.0 == 0 {
+                continue;
+            }
+            if let Some(Popup::Panel(..)) = self.windows[i].popup {
+                let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+                if let Some(row) = self.app.panel().and_then(|p| p.row_at(x, y)) {
+                    self.windows[i].chosen = row;
+                    if press {
+                        self.app.picked(row);
+                    }
+                }
                 continue;
             }
             let (cells, area, from, _) = self.measure(i);
@@ -422,7 +487,7 @@ impl PointerHandler for Client {
 
 impl KeyboardHandler for Client {
     fn press_key(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: u32, key: KeyEvent) {
-        let Some(i) = self.windows.iter().position(|w| w.popup) else {
+        let Some(i) = self.windows.iter().position(|w| w.popup.is_some()) else {
             return;
         };
         let input = match key.keysym {
@@ -435,7 +500,10 @@ impl KeyboardHandler for Client {
             Keysym::ISO_Left_Tab => Input::Back,
             Keysym::Return | Keysym::KP_Enter => Input::Enter,
             Keysym::space => Input::Char(' '),
-            _ => return,
+            _ => match key.utf8.as_deref().and_then(|s| s.chars().next()) {
+                Some(c) if !c.is_control() => Input::Char(c),
+                _ => return,
+            },
         };
         self.send(i, input);
     }
@@ -507,7 +575,11 @@ impl OutputHandler for Client {
     }
     fn update_output(&mut self, _: &Connection, _: &Q, _: WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &Q, screen: WlOutput) {
-        if self.windows.iter().any(|w| w.popup && w.screen == screen) {
+        if self
+            .windows
+            .iter()
+            .any(|w| w.popup.is_some() && w.screen == screen)
+        {
             self.app.close();
         }
         self.windows.retain(|w| w.screen != screen);

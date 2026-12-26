@@ -6,6 +6,7 @@ The one plan for Rumble. A box is ticked when the thing works, or the decision i
 
 - [x] Written in Rust, for Linux desktops that use Wayland
 - [x] Shares its controls and themes with [Gristle](https://github.com/jupitermission/gristle)
+- [x] Panels are laid out freely, so they aren't held to a grid of letters
 
 ## Version 0.1: A bar and a pop-up
 
@@ -13,6 +14,8 @@ The one plan for Rumble. A box is ticked when the thing works, or the decision i
 - [ ] A pop-up that closes with Esc or a click outside, then returns you to what you were doing
 - [ ] Mouse and keyboard, including held-down keys
 - [ ] Sharp text and icons at any screen size
+- [ ] Panels with three sizes of text, sliders and small charts
+- [x] Backgrounds that can let a little of the desktop through, while words stay solid
 - [ ] Themes that change while it's running
 - [ ] Every part is checked against a saved picture of itself
 

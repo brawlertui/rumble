@@ -1,4 +1,5 @@
 //! Turns a grid of characters into pixels.
+use crate::panel::{EDGE, FOOT, HEAD, HIGH, Item, Panel, SIDE, Size};
 use cosmic_text::{
     Attrs, Buffer as Text, Color as Ink, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
@@ -40,6 +41,7 @@ pub struct Painter {
     seen: HashMap<(String, bool, u32, u32), Vec<Dot>>,
     font: String,
     size: f32,
+    solid: f32,
 }
 
 pub struct Canvas<'a> {
@@ -66,16 +68,34 @@ impl Canvas<'_> {
             let old = u32::from(self.bytes[at + i]);
             self.bytes[at + i] = ((u32::from(new) * a + old * (255 - a) + 127) / 255) as u8;
         }
-        self.bytes[at + 3] = 255;
+        let old = u32::from(self.bytes[at + 3]);
+        self.bytes[at + 3] = (a + (old * (255 - a) + 127) / 255) as u8;
     }
 
     fn block(&mut self, x: u32, y: u32, w: u32, h: u32, c: [u8; 3]) {
+        self.back(x, y, w, h, c, 1.);
+    }
+
+    /// A background, which lets some of what's behind the window through unless `solid` is 1.
+    fn back(&mut self, x: u32, y: u32, w: u32, h: u32, c: [u8; 3], solid: f32) {
+        // Wayland wants colours already dimmed by how solid they are.
+        let [r, g, b, a] = [c[0], c[1], c[2], 255].map(|n| (f32::from(n) * solid).round() as u8);
         for row in y..(y + h).min(self.height) {
             for col in x..(x + w).min(self.width) {
                 let at = (row as usize * self.width as usize + col as usize) * 4;
-                self.bytes[at..at + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
+                self.bytes[at..at + 4].copy_from_slice(&[b, g, r, a]);
             }
         }
+    }
+}
+
+impl Canvas<'_> {
+    fn edge(&mut self, thin: u32, c: [u8; 3]) {
+        let (width, height) = (self.width, self.height);
+        self.block(0, 0, width, thin, c);
+        self.block(0, height.saturating_sub(thin), width, thin, c);
+        self.block(0, 0, thin, height, c);
+        self.block(width.saturating_sub(thin), 0, thin, height, c);
     }
 }
 
@@ -93,7 +113,14 @@ impl Painter {
             seen: HashMap::new(),
             font: font.into(),
             size,
+            solid: 1.,
         }
+    }
+
+    /// How solid backgrounds are, from 0 to 1. Words, icons and lines always stay solid.
+    pub fn solid(mut self, solid: f32) -> Self {
+        self.solid = solid.clamp(0., 1.);
+        self
     }
 
     pub fn cells(&mut self, scale: f32, row: f32) -> Cells {
@@ -166,6 +193,153 @@ impl Painter {
         &self.seen[&key]
     }
 
+    /// Words on one line, halfway down a space `high` pixels tall. Gives back how wide they are.
+    fn words(
+        &mut self,
+        words: &str,
+        size: Size,
+        ink: Color,
+        scale: f32,
+        (x, y, high): (f32, f32, f32),
+        to: Option<&mut Canvas>,
+    ) -> f32 {
+        let high = (high * scale).round();
+        let mut text = self.shape(words, false, size.pixels() * scale, high);
+        let wide = text.layout_runs().map(|r| r.line_w).fold(0., f32::max) / scale;
+        if let Some(to) = to {
+            let (left, top) = ((x * scale).round() as i32, (y * scale).round() as i32);
+            let ink = rgb(ink, ink);
+            text.draw(
+                &mut self.fonts,
+                &mut self.shapes,
+                Ink::rgb(ink[0], ink[1], ink[2]),
+                |x, y, w, h, c| {
+                    for (dx, dy) in
+                        (0..h as i32).flat_map(|dy| (0..w as i32).map(move |dx| (dx, dy)))
+                    {
+                        to.dot(left + x + dx, top + y + dy, [c.r(), c.g(), c.b()], c.a());
+                    }
+                },
+            );
+        }
+        wide
+    }
+
+    fn picture(
+        &self,
+        icon: char,
+        side: f32,
+        ink: Color,
+        scale: f32,
+        at: (f32, f32),
+        to: &mut Canvas,
+    ) {
+        let Some(tree) = u32::from(icon)
+            .checked_sub(ICONS)
+            .and_then(|n| self.icons.get(n as usize))
+        else {
+            return;
+        };
+        let real = (side * scale).round().max(1.) as u32;
+        let mut map = Pixmap::new(real, real).expect("an icon has a size");
+        let grow = real as f32 / tree.size().width().max(tree.size().height());
+        resvg::render(tree, Transform::from_scale(grow, grow), &mut map.as_mut());
+        let (left, top) = ((at.0 * scale).round() as i32, (at.1 * scale).round() as i32);
+        for (i, p) in map.pixels().iter().enumerate() {
+            let (x, y) = (i as i32 % real as i32, i as i32 / real as i32);
+            to.dot(left + x, top + y, rgb(ink, ink), p.alpha());
+        }
+    }
+
+    /// Draw a panel with one row lit up. The canvas should be the panel's size times the scale.
+    pub fn panel(
+        &mut self,
+        panel: &Panel,
+        chosen: usize,
+        theme: &Theme,
+        scale: f32,
+        to: &mut Canvas,
+    ) {
+        let t = theme;
+        let (wide, high) = panel.size();
+        let real = |n: f32| (n * scale).round() as u32;
+        let thin = real(EDGE).max(1);
+        let solid = self.solid;
+        // From one place to another, so that neighbours always meet.
+        let fill = |to: &mut Canvas, x: f32, y: f32, w: f32, h: f32, c: Color| {
+            let (left, top) = (real(x), real(y));
+            let (w, h) = (real(x + w) - left, real(y + h) - top);
+            to.back(left, top, w, h, rgb(c, c), solid);
+        };
+        let line = |to: &mut Canvas, y: f32| {
+            let (width, c) = (to.width, rgb(t.edge, t.edge));
+            to.block(0, real(y), width, thin, c);
+        };
+        fill(to, 0., 0., wide + 1., high + 1., t.window);
+        fill(to, 0., 0., wide, EDGE + HEAD, t.low);
+        line(to, HEAD);
+        let title = panel.title.to_uppercase();
+        self.words(
+            &title,
+            Size::Small,
+            t.quiet,
+            scale,
+            (SIDE, EDGE, HEAD - EDGE),
+            Some(to),
+        );
+
+        let mut row_number = 0;
+        for (y, item) in panel.places() {
+            let Item::Row(row) = item else {
+                line(to, y + 4.);
+                continue;
+            };
+            let on = row_number == chosen;
+            row_number += 1;
+            if on {
+                fill(to, EDGE, y, wide - EDGE * 2., HIGH, t.chosen);
+                let (top, c) = (real(y), rgb(t.accent, t.accent));
+                to.block(thin, top, real(2.), real(y + HIGH) - top, c);
+            }
+            let mut x = SIDE;
+            if let Some(icon) = row.icon {
+                let ink = if on { t.text } else { t.quiet };
+                self.picture(icon, 16., ink, scale, (x, y + (HIGH - 16.) / 2.), to);
+                x += 26.;
+            }
+            self.words(
+                &row.name,
+                Size::Normal,
+                t.text,
+                scale,
+                (x, y, HIGH),
+                Some(to),
+            );
+            let w = self.words(&row.note, Size::Small, t.quiet, scale, (0., 0., HIGH), None);
+            self.words(
+                &row.note,
+                Size::Small,
+                t.quiet,
+                scale,
+                (wide - SIDE - w, y, HIGH),
+                Some(to),
+            );
+        }
+
+        let top = high - EDGE - FOOT;
+        fill(to, 0., top, wide, FOOT, t.low);
+        line(to, top);
+        let mut x = wide - SIDE;
+        for (key, what) in panel.keys.iter().rev() {
+            for (words, ink, gap) in [(what, t.quiet, 7.), (key, t.text, 18.)] {
+                x -= self.words(words, Size::Small, ink, scale, (0., 0., FOOT), None);
+                self.words(words, Size::Small, ink, scale, (x, top, FOOT), Some(to));
+                x -= gap;
+            }
+        }
+        to.edge(thin, rgb(t.accent, t.accent));
+    }
+
     /// `edge` draws a thin line around the outside, for pop-ups.
     pub fn paint(
         &mut self,
@@ -178,7 +352,8 @@ impl Painter {
     ) {
         let thin = (cells.scale.round() as u32).max(1);
         let (width, height) = (to.width, to.height);
-        to.block(0, 0, width, height, rgb(theme.window, theme.window));
+        let back = rgb(theme.window, theme.window);
+        to.back(0, 0, width, height, back, self.solid);
         let place = |x: u16, y: u16| {
             (
                 from.0 + u32::from(x) * cells.wide,
@@ -190,12 +365,13 @@ impl Painter {
         for y in 0..area.height {
             for x in 0..area.width {
                 let (px, py) = place(x, y);
-                to.block(
+                to.back(
                     px,
                     py,
                     cells.wide,
                     cells.high,
                     rgb(grid[(x, y)].bg, theme.window),
+                    self.solid,
                 );
             }
         }
@@ -274,11 +450,7 @@ impl Painter {
             }
         }
         if edge {
-            let c = rgb(theme.edge, theme.edge);
-            to.block(0, 0, width, thin, c);
-            to.block(0, height - thin, width, thin, c);
-            to.block(0, 0, thin, height, c);
-            to.block(width - thin, 0, thin, height, c);
+            to.edge(thin, rgb(theme.edge, theme.edge));
         }
     }
 }
@@ -316,5 +488,60 @@ mod tests {
             "the line has no gaps"
         );
         assert!(!lit(10, 0) && !lit(10, 19), "and it stays thin");
+    }
+
+    #[test]
+    fn only_a_panels_backgrounds_are_see_through() {
+        let theme = Theme::default();
+        let panel = Panel {
+            title: "Title".into(),
+            width: 200.,
+            items: ["One", "Two"]
+                .map(|name| Item::Row(crate::Row::new(' ', name, 'x')))
+                .into(),
+            keys: vec![("Esc".into(), "Close".into())],
+        };
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (w, h) = panel.size();
+            let (width, height) = ((w * scale).round() as u32, (h * scale).round() as u32);
+            let mut bytes = vec![0; (width * height * 4) as usize];
+            let mut to = Canvas {
+                bytes: &mut bytes,
+                width,
+                height,
+            };
+            let mut painter = Painter::new("monospace", 14., &[]).solid(0.95);
+            painter.panel(&panel, 1, &theme, scale, &mut to);
+            let at = |x: u32, y: u32| &bytes[((y * width + x) * 4) as usize..][..4];
+            let y = |n: f32| (n * scale) as u32;
+            let [r, g, b] = rgb(theme.accent, theme.accent);
+            for (x, y) in [
+                (0, 0),
+                (width - 1, 0),
+                (0, height - 1),
+                (width - 1, height - 1),
+            ] {
+                assert_eq!(at(x, y), [b, g, r, 255], "the edge is solid at {scale}");
+            }
+            let second = crate::panel::EDGE + HEAD + crate::panel::GAP + HIGH;
+            let clear = |c| rgb(c, c).map(|n| (f32::from(n) * 0.95).round() as u8);
+            for (y, c) in [
+                (y(second - 5.), theme.window),
+                (y(second + 5.), theme.chosen),
+            ] {
+                let [r, g, b] = clear(c);
+                assert_eq!(at(width - margin(scale), y), [b, g, r, 242]);
+            }
+            assert!(bytes.chunks(4).all(|p| p[3] >= 242), "no holes at {scale}");
+            assert!(
+                bytes.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])),
+                "colours are dimmed to match at {scale}"
+            );
+        }
+    }
+
+    /// A column with nothing written in it.
+    fn margin(scale: f32) -> u32 {
+        (SIDE / 2. * scale) as u32
     }
 }
