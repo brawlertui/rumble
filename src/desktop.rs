@@ -1,0 +1,553 @@
+//! Talks to the compositor: a bar on every screen, and one pop-up.
+use crate::{App, BAR, Canvas, Cells, PAD, Painter, ROW};
+use gristle::{Buffer, Input, Memory, Rect, Theme, frame};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use s::{
+    compositor::{CompositorHandler, CompositorState},
+    output::{OutputHandler, OutputState},
+    registry::{ProvidesRegistryState, RegistryState},
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
+        pointer::{
+            PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
+        },
+    },
+    shell::{WaylandSurface, wlr_layer::*},
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+use smithay_client_toolkit as s;
+use wayland_client::{
+    Connection, Dispatch, QueueHandle,
+    globals::registry_queue_init,
+    protocol::{
+        wl_keyboard::WlKeyboard,
+        wl_output::{Transform, WlOutput},
+        wl_pointer::WlPointer,
+        wl_seat::WlSeat,
+        wl_shm::Format,
+        wl_surface::WlSurface,
+    },
+};
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape,
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{Event as ScaleEvent, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+};
+
+type Q = QueueHandle<Client>;
+
+struct Window {
+    layer: LayerSurface,
+    screen: WlOutput,
+    popup: bool,
+    exact: Option<(WpFractionalScaleV1, WpViewport)>,
+    size: (u32, u32),
+    scale: f32,
+    grid: Buffer,
+    shown: Option<Buffer>,
+    memory: Memory,
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        if let Some((scale, view)) = &self.exact {
+            scale.destroy();
+            view.destroy();
+        }
+    }
+}
+
+struct Client {
+    globals: RegistryState,
+    outputs: OutputState,
+    seats: SeatState,
+    compositor: CompositorState,
+    layers: LayerShell,
+    shm: Shm,
+    pool: SlotPool,
+    exact: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
+    cursors: Option<CursorShapeManager>,
+    pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
+    held: bool,
+    /// The screen last clicked on, where a pop-up belongs.
+    last: Option<WlOutput>,
+    windows: Vec<Window>,
+    painter: Painter,
+    theme: Theme,
+    app: Box<dyn App>,
+}
+
+pub fn run(
+    theme: Theme,
+    painter: Painter,
+    app: impl App + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let conn = Connection::connect_to_env()?;
+    let (globals, mut queue) = registry_queue_init::<Client>(&conn)?;
+    let q = queue.handle();
+    let shm = Shm::bind(&globals, &q)?;
+    let exact = globals
+        .bind(&q, 1..=1, ())
+        .ok()
+        .zip(globals.bind(&q, 1..=1, ()).ok());
+    let mut client = Client {
+        globals: RegistryState::new(&globals),
+        outputs: OutputState::new(&globals, &q),
+        seats: SeatState::new(&globals, &q),
+        compositor: CompositorState::bind(&globals, &q)?,
+        layers: LayerShell::bind(&globals, &q)?,
+        pool: SlotPool::new(65536, &shm)?,
+        shm,
+        exact,
+        cursors: CursorShapeManager::bind(&globals, &q).ok(),
+        pointer: None,
+        keyboard: None,
+        held: false,
+        last: None,
+        windows: Vec::new(),
+        painter,
+        theme,
+        app: Box::new(app),
+    };
+    loop {
+        queue.dispatch_pending(&mut client)?;
+        let wait = client.app.tick();
+        client.match_popup(&q);
+        client.draw();
+        queue.flush()?;
+        let Some(read) = queue.prepare_read() else {
+            continue;
+        };
+        let limit = Timespec {
+            tv_sec: wait.as_secs() as i64,
+            tv_nsec: wait.subsec_nanos().into(),
+        };
+        let ready = match poll(&mut [PollFd::new(&conn, PollFlags::IN)], Some(&limit)) {
+            Err(rustix::io::Errno::INTR) => 0,
+            other => other?,
+        };
+        if ready > 0 {
+            match read.read() {
+                Err(wayland_client::backend::WaylandError::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) => {}
+                other => {
+                    other?;
+                }
+            }
+        }
+    }
+}
+
+impl Client {
+    fn add(&mut self, q: &Q, screen: WlOutput, popup: Option<(u16, u16)>, scale: f32) {
+        let surface = self.compositor.create_surface(q);
+        let exact = self.exact.as_ref().map(|(scales, views)| {
+            (
+                scales.get_fractional_scale(&surface, q, surface.clone()),
+                views.get_viewport(&surface, q, ()),
+            )
+        });
+        let name = if popup.is_some() {
+            "rumble-popup"
+        } else {
+            "rumble-bar"
+        };
+        let layer =
+            self.layers
+                .create_layer_surface(q, surface, Layer::Top, Some(name), Some(&screen));
+        if let Some(size) = popup {
+            let (w, h) = self.popup_size(size, scale);
+            layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+            layer.set_margin(8, 8, 0, 0);
+            layer.set_size(w, h);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        } else {
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_size(0, BAR as u32);
+            layer.set_exclusive_zone(BAR as i32);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        }
+        layer.commit();
+        self.windows.push(Window {
+            layer,
+            screen,
+            popup: popup.is_some(),
+            exact,
+            size: (0, 0),
+            scale,
+            grid: Buffer::empty(Rect::ZERO),
+            shown: None,
+            memory: Memory::default(),
+        });
+    }
+
+    fn popup_size(&mut self, (cols, rows): (u16, u16), scale: f32) -> (u32, u32) {
+        let c = self.painter.cells(scale, ROW);
+        let size = |cells: u16, each: u32| {
+            ((u32::from(cells) * each) as f32 / scale + PAD * 2.).ceil() as u32
+        };
+        (size(cols, c.wide), size(rows, c.high))
+    }
+
+    /// Open or close the pop-up, so that it agrees with what the app wants.
+    fn match_popup(&mut self, q: &Q) {
+        let want = self.app.open();
+        let have = self.windows.iter().any(|w| w.popup);
+        if want.is_none() {
+            self.windows.retain(|w| !w.popup);
+        } else if !have {
+            let bar = self
+                .windows
+                .iter()
+                .find(|w| Some(&w.screen) == self.last.as_ref())
+                .or(self.windows.first());
+            if let Some((screen, scale)) = bar.map(|w| (w.screen.clone(), w.scale)) {
+                self.add(q, screen, want, scale);
+            }
+        }
+    }
+
+    /// Cell sizes, how many fit, and where the first one starts.
+    fn measure(&mut self, i: usize) -> (Cells, Rect, (u32, u32), (u32, u32)) {
+        let Window {
+            size, scale, popup, ..
+        } = self.windows[i];
+        let real = |n: u32| (n as f32 * scale).round() as u32;
+        let (w, h) = (real(size.0), real(size.1));
+        let mut cells = self.painter.cells(scale, if popup { ROW } else { BAR });
+        if !popup {
+            cells.high = h;
+        }
+        let pad = if popup {
+            (PAD * scale).round() as u32
+        } else {
+            0
+        };
+        let cols = w.saturating_sub(pad * 2) / cells.wide;
+        let rows = (h.saturating_sub(pad * 2) / cells.high.max(1)).max(1);
+        let area = Rect::new(0, 0, cols as u16, rows as u16);
+        (cells, area, ((w - cols * cells.wide) / 2, pad), (w, h))
+    }
+
+    fn send(&mut self, i: usize, input: Input) {
+        if self.windows[i].size.0 == 0 {
+            return;
+        }
+        let area = self.measure(i).1;
+        let Self {
+            windows,
+            app,
+            theme,
+            ..
+        } = self;
+        let w = &mut windows[i];
+        w.grid.resize(area);
+        let popup = w.popup;
+        frame(&mut w.grid, *theme, &mut w.memory, Some(input), |ui| {
+            if popup { app.popup(ui) } else { app.bar(ui) }
+        });
+    }
+
+    fn draw(&mut self) {
+        for i in 0..self.windows.len() {
+            if self.windows[i].size.0 == 0 {
+                continue;
+            }
+            let (cells, area, from, (width, height)) = self.measure(i);
+            let Self {
+                windows,
+                app,
+                theme,
+                painter,
+                pool,
+                ..
+            } = self;
+            let w = &mut windows[i];
+            let popup = w.popup;
+            w.grid.resize(area);
+            frame(&mut w.grid, *theme, &mut w.memory, None, |ui| {
+                if popup { app.popup(ui) } else { app.bar(ui) }
+            });
+            if w.shown.as_ref() == Some(&w.grid) {
+                continue;
+            }
+            let (buffer, bytes) = match pool.create_buffer(
+                width as i32,
+                height as i32,
+                width as i32 * 4,
+                Format::Argb8888,
+            ) {
+                Ok(made) => made,
+                Err(e) => {
+                    eprintln!("Could not make room to draw: {e}");
+                    continue;
+                }
+            };
+            painter.paint(
+                &w.grid,
+                theme,
+                cells,
+                from,
+                popup,
+                &mut Canvas {
+                    bytes,
+                    width,
+                    height,
+                },
+            );
+            let surface = w.layer.wl_surface();
+            if let Some((_, view)) = &w.exact {
+                view.set_destination(w.size.0 as i32, w.size.1 as i32);
+            } else {
+                surface.set_buffer_scale(w.scale as i32);
+            }
+            surface.damage_buffer(0, 0, width as i32, height as i32);
+            if buffer.attach_to(surface).is_ok() {
+                w.layer.commit();
+                w.shown = Some(w.grid.clone());
+            }
+        }
+    }
+
+    fn rescale(&mut self, surface: &WlSurface, scale: f32) {
+        let Some(i) = self
+            .windows
+            .iter()
+            .position(|w| w.layer.wl_surface() == surface)
+        else {
+            return;
+        };
+        if self.windows[i].scale == scale {
+            return;
+        }
+        self.windows[i].scale = scale;
+        self.windows[i].shown = None;
+        if let (true, Some(cells)) = (self.windows[i].popup, self.app.open()) {
+            let (w, h) = self.popup_size(cells, scale);
+            self.windows[i].layer.set_size(w, h);
+            self.windows[i].layer.commit();
+        }
+    }
+}
+
+impl LayerShellHandler for Client {
+    fn closed(&mut self, _: &Connection, _: &Q, layer: &LayerSurface) {
+        if self.windows.iter().any(|w| w.popup && w.layer == *layer) {
+            self.app.close();
+        }
+        self.windows.retain(|w| w.layer != *layer);
+    }
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &Q,
+        layer: &LayerSurface,
+        e: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.layer == *layer) {
+            w.size = e.new_size;
+            w.shown = None;
+        }
+    }
+}
+
+impl PointerHandler for Client {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        q: &Q,
+        pointer: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for e in events {
+            let Some(i) = self
+                .windows
+                .iter()
+                .position(|w| *w.layer.wl_surface() == e.surface)
+            else {
+                continue;
+            };
+            let press = match e.kind {
+                PointerEventKind::Enter { serial } => {
+                    if let Some(cursors) = &self.cursors {
+                        let device = cursors.get_shape_device(pointer, q);
+                        device.set_shape(serial, Shape::Default);
+                        device.destroy();
+                    }
+                    continue;
+                }
+                PointerEventKind::Press { button: 0x110, .. } => true,
+                PointerEventKind::Motion { .. } if self.held => false,
+                PointerEventKind::Release { button: 0x110, .. } => {
+                    self.held = false;
+                    continue;
+                }
+                _ => continue,
+            };
+            if self.windows[i].size.0 == 0 {
+                continue;
+            }
+            let (cells, area, from, _) = self.measure(i);
+            let scale = f64::from(self.windows[i].scale);
+            let cell = |at: f64, from: u32, each: u32, most: u16| {
+                (((at * scale - f64::from(from)) / f64::from(each)).max(0.) as u16)
+                    .min(most.saturating_sub(1))
+            };
+            let x = cell(e.position.0, from.0, cells.wide, area.width);
+            let y = cell(e.position.1, from.1, cells.high, area.height);
+            if press {
+                self.held = true;
+                self.last = Some(self.windows[i].screen.clone());
+            }
+            self.send(
+                i,
+                if press {
+                    Input::Press(x, y)
+                } else {
+                    Input::Drag(x, y)
+                },
+            );
+        }
+    }
+}
+
+impl KeyboardHandler for Client {
+    fn press_key(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: u32, key: KeyEvent) {
+        let Some(i) = self.windows.iter().position(|w| w.popup) else {
+            return;
+        };
+        let input = match key.keysym {
+            Keysym::Escape => return self.app.close(),
+            Keysym::Up => Input::Up,
+            Keysym::Down => Input::Down,
+            Keysym::Left => Input::Left,
+            Keysym::Right => Input::Right,
+            Keysym::Tab => Input::Next,
+            Keysym::ISO_Left_Tab => Input::Back,
+            Keysym::Return | Keysym::KP_Enter => Input::Enter,
+            Keysym::space => Input::Char(' '),
+            _ => return,
+        };
+        self.send(i, input);
+    }
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &Q,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+    fn leave(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: &WlSurface, _: u32) {}
+    fn release_key(&mut self, _: &Connection, _: &Q, _: &WlKeyboard, _: u32, _: KeyEvent) {}
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &Q,
+        _: &WlKeyboard,
+        _: u32,
+        _: Modifiers,
+        _: u32,
+    ) {
+    }
+}
+
+impl SeatHandler for Client {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+    fn new_seat(&mut self, _: &Connection, _: &Q, _: WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &Q, _: WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, q: &Q, seat: WlSeat, cap: Capability) {
+        match cap {
+            Capability::Keyboard => self.keyboard = self.seats.get_keyboard(q, &seat, None).ok(),
+            Capability::Pointer => self.pointer = self.seats.get_pointer(q, &seat).ok(),
+            _ => {}
+        }
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &Q, _: WlSeat, cap: Capability) {
+        match cap {
+            Capability::Keyboard => drop(self.keyboard.take().map(|k| k.release())),
+            Capability::Pointer => drop(self.pointer.take().map(|p| p.release())),
+            _ => {}
+        }
+    }
+}
+
+impl CompositorHandler for Client {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &Q, surface: &WlSurface, n: i32) {
+        if self.exact.is_none() {
+            self.rescale(surface, n as f32);
+        }
+    }
+    fn transform_changed(&mut self, _: &Connection, _: &Q, _: &WlSurface, _: Transform) {}
+    fn surface_enter(&mut self, _: &Connection, _: &Q, _: &WlSurface, _: &WlOutput) {}
+    fn surface_leave(&mut self, _: &Connection, _: &Q, _: &WlSurface, _: &WlOutput) {}
+    fn frame(&mut self, _: &Connection, _: &Q, _: &WlSurface, _: u32) {}
+}
+
+impl OutputHandler for Client {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, q: &Q, screen: WlOutput) {
+        self.add(q, screen, None, 1.);
+    }
+    fn update_output(&mut self, _: &Connection, _: &Q, _: WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &Q, screen: WlOutput) {
+        if self.windows.iter().any(|w| w.popup && w.screen == screen) {
+            self.app.close();
+        }
+        self.windows.retain(|w| w.screen != screen);
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, WlSurface> for Client {
+    fn event(
+        app: &mut Self,
+        _: &WpFractionalScaleV1,
+        e: ScaleEvent,
+        surface: &WlSurface,
+        _: &Connection,
+        _: &Q,
+    ) {
+        if let ScaleEvent::PreferredScale { scale } = e {
+            app.rescale(surface, scale as f32 / 120.);
+        }
+    }
+}
+wayland_client::delegate_noop!(Client: WpFractionalScaleManagerV1);
+wayland_client::delegate_noop!(Client: WpViewporter);
+wayland_client::delegate_noop!(Client: WpViewport);
+
+impl ShmHandler for Client {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+impl ProvidesRegistryState for Client {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.globals
+    }
+    s::registry_handlers![OutputState, SeatState];
+}
+s::delegate_shm!(Client);
+s::delegate_pointer!(Client);
+s::delegate_keyboard!(Client);
+s::delegate_seat!(Client);
+s::delegate_compositor!(Client);
+s::delegate_output!(Client);
+s::delegate_layer!(Client);
+s::delegate_registry!(Client);
