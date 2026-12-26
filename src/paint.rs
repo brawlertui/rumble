@@ -348,14 +348,53 @@ impl Painter {
     }
 
     /// Draw a panel with one row lit up. The canvas should be the panel's size times the scale.
+    ///
+    /// On a shorter canvas the title and the keys stay, and the middle is scrolled down by `from`.
     pub fn panel(
         &mut self,
         panel: &Panel,
-        chosen: usize,
+        (chosen, from): (usize, f32),
         theme: &Theme,
         scale: f32,
         to: &mut Canvas,
     ) {
+        let real = |n: f32| (n * scale).round() as u32;
+        let high = panel.size().1;
+        let (full, thin) = (real(high), real(EDGE).max(1));
+        // The rows of dots that never scroll, with the thin line that ends each part.
+        let (head, foot) = (real(HEAD) + thin, full - real(high - EDGE - FOOT));
+        if to.height >= full || to.height <= head + foot {
+            return self.whole(panel, chosen, theme, scale, to);
+        }
+        let line = to.width as usize * 4;
+        let mut bytes = vec![0; line * full as usize];
+        let mut all = Canvas {
+            bytes: &mut bytes,
+            width: to.width,
+            height: full,
+        };
+        self.whole(panel, chosen, theme, scale, &mut all);
+        let spare = full - to.height;
+        let from = real(from).min(spare);
+        for (y, row) in to.bytes.chunks_exact_mut(line).enumerate() {
+            let y = y as u32;
+            let y = match y {
+                _ if y < head => y,
+                _ if y >= to.height - foot => y + spare,
+                _ => y + from,
+            };
+            row.copy_from_slice(&bytes[y as usize * line..][..line]);
+        }
+        // How much there is, and how far down this is.
+        let room = to.height - head - foot;
+        let long = (room * room / (room + spare)).max(real(16.)).min(room);
+        let top = head + (room - long) * from / spare;
+        let wide = real(2.).max(1);
+        let left = to.width.saturating_sub(thin + real(2.) + wide);
+        to.block(left, top, wide, long, rgb(theme.quiet, theme.quiet));
+    }
+
+    fn whole(&mut self, panel: &Panel, chosen: usize, theme: &Theme, scale: f32, to: &mut Canvas) {
         let t = theme;
         let (wide, high) = panel.size();
         let real = |n: f32| (n * scale).round() as u32;
@@ -663,7 +702,7 @@ mod tests {
                 height,
             };
             let mut painter = Painter::new("monospace", 14., &[]).solid(0.95);
-            painter.panel(&panel, 1, &theme, scale, &mut to);
+            painter.panel(&panel, (1, 0.), &theme, scale, &mut to);
             let at = |x: u32, y: u32| &bytes[((y * width + x) * 4) as usize..][..4];
             let y = |n: f32| (n * scale) as u32;
             let [r, g, b] = rgb(theme.accent, theme.accent);
@@ -689,6 +728,53 @@ mod tests {
                 bytes.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])),
                 "colours are dimmed to match at {scale}"
             );
+        }
+    }
+
+    #[test]
+    fn a_short_panel_keeps_its_title_and_keys() {
+        let theme = Theme::default();
+        let panel = Panel {
+            title: "Title".into(),
+            start: 0,
+            width: 200.,
+            items: ["One", "Two", "Three", "Four"]
+                .map(|name| Item::Row(crate::Row::new(' ', name, 'x')))
+                .into(),
+            keys: vec![("Esc".into(), "Close".into())],
+        };
+        let mut painter = Painter::new("monospace", 14., &[]).solid(0.95);
+        for scale in [1., 1.25, 1.5, 2.] {
+            let real = |n: f32| (n * scale).round() as u32;
+            let (width, high) = (real(200.), panel.size().1);
+            let mut draw = |high: f32, from: f32| {
+                let height = real(high);
+                let mut bytes = vec![0; (width * height * 4) as usize];
+                let mut to = Canvas {
+                    bytes: &mut bytes,
+                    width,
+                    height,
+                };
+                painter.panel(&panel, (1, from), &theme, scale, &mut to);
+                bytes
+            };
+            let line = width as usize * 4;
+            let all = draw(high, 0.);
+            let (head, foot) = (real(HEAD) as usize * line, real(FOOT) as usize * line);
+            for from in [0., 20., 60., 999.] {
+                let short = draw(high - 60., from);
+                assert_eq!(short[..head], all[..head], "the title at {scale}");
+                assert!(short.ends_with(&all[all.len() - foot..]), "the keys");
+                // Left of the mark that shows how far down this is.
+                let y = real(HEAD + 40.) as usize;
+                let down = real(from).min(real(high) - real(high - 60.)) as usize;
+                let part = line - real(10.) as usize * 4;
+                assert_eq!(
+                    short[y * line..][..part],
+                    all[(y + down) * line..][..part],
+                    "scrolled by {from} at {scale}"
+                );
+            }
         }
     }
 
