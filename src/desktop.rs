@@ -46,6 +46,8 @@ type Q = QueueHandle<Client>;
 
 /// Between a pop-up and the bar, and between it and the edges of the screen.
 const SPACE: i32 = 8;
+/// Two clicks closer together than this may be a double click.
+const DOUBLE: Duration = Duration::from_millis(500);
 
 /// What the pop-up is made of.
 #[derive(Clone, Copy, PartialEq)]
@@ -71,6 +73,8 @@ struct Window {
     grid: Buffer,
     shown: Option<Buffer>,
     memory: Memory,
+    /// Where the pointer is, before scaling.
+    over: Option<(f64, f64)>,
 }
 
 impl Drop for Window {
@@ -97,6 +101,8 @@ struct Client {
     held: bool,
     /// The panel's slider being dragged: a row's, or the fact's.
     slider: Option<Option<usize>>,
+    /// When a row was last got rid of, which moves the ones below it up.
+    erased: Option<Instant>,
     /// How far a wheel or touchpad has gone towards the next month.
     turned: f32,
     /// A key being held down, and when it next counts as pressed again.
@@ -138,6 +144,7 @@ pub fn run(
         keyboard: None,
         held: false,
         slider: None,
+        erased: None,
         turned: 0.,
         again: None,
         repeat: None,
@@ -236,6 +243,7 @@ impl Client {
             grid: Buffer::empty(Rect::ZERO),
             shown: None,
             memory: Memory::default(),
+            over: None,
         });
     }
 
@@ -339,6 +347,27 @@ impl Client {
         (cells, area, ((w - cols * cells.wide) / 2, pad), (w, h))
     }
 
+    /// The cell the pointer is on, if it is on this window.
+    fn over(&mut self, i: usize) -> Option<(u16, u16)> {
+        let (x, y) = self.windows[i].over?;
+        let (cells, area, from, _) = self.measure(i);
+        let scale = f64::from(self.windows[i].scale);
+        let cell = |at: f64, from: u32, each: u32, most: u16| {
+            (((at * scale - f64::from(from)) / f64::from(each)).max(0.) as u16)
+                .min(most.saturating_sub(1))
+        };
+        let x = cell(x, from.0, cells.wide, area.width);
+        Some((x, cell(y, from.1, cells.high, area.height)))
+    }
+
+    fn act(&mut self, i: usize, act: Act) {
+        self.app.act(act);
+        if let (Act::Erased(row), Some(panel)) = (act, self.app.panel()) {
+            self.windows[i].chosen = panel.after_erasing(row);
+            self.erased = Some(Instant::now());
+        }
+    }
+
     fn send(&mut self, i: usize, input: Input) {
         if self.windows[i].size.0 == 0 {
             return;
@@ -349,12 +378,13 @@ impl Client {
                 let act = panel.key(&mut w.chosen, input);
                 w.from = panel.follow(w.chosen, w.size.1 as f32, w.from);
                 if let Some(act) = act {
-                    self.app.act(act);
+                    self.act(i, act);
                 }
             }
             return;
         }
         let area = self.measure(i).1;
+        let over = self.over(i);
         let Self {
             windows,
             app,
@@ -365,7 +395,11 @@ impl Client {
         w.grid.resize(area);
         let popup = w.popup.is_some();
         frame(&mut w.grid, *theme, &mut w.memory, Some(input), |ui| {
-            if popup { app.popup(ui) } else { app.bar(ui) }
+            if popup {
+                app.popup(ui)
+            } else {
+                app.bar(ui, over)
+            }
         });
     }
 
@@ -393,6 +427,7 @@ impl Client {
                 continue;
             }
             let (cells, area, from, (width, height)) = self.measure(i);
+            let over = self.over(i);
             let Self {
                 windows,
                 app,
@@ -422,7 +457,11 @@ impl Client {
             } else {
                 w.grid.resize(area);
                 frame(&mut w.grid, *theme, &mut w.memory, None, |ui| {
-                    if popup { app.popup(ui) } else { app.bar(ui) }
+                    if popup {
+                        app.popup(ui)
+                    } else {
+                        app.bar(ui, over)
+                    }
                 });
                 if w.shown.as_ref() == Some(&w.grid) {
                     continue;
@@ -535,6 +574,10 @@ impl PointerHandler for Client {
             else {
                 continue;
             };
+            self.windows[i].over = match e.kind {
+                PointerEventKind::Leave { .. } => None,
+                _ => Some(e.position),
+            };
             let press = match e.kind {
                 PointerEventKind::Enter { serial } => {
                     if let Some(cursors) = &self.cursors {
@@ -610,21 +653,21 @@ impl PointerHandler for Client {
                 } else if let Some(row) = under.and_then(|y| panel.row_at(x, y)) {
                     self.windows[i].chosen = row;
                     if press {
-                        self.app.act(Act::Picked(row));
+                        let cross = under.and_then(|y| panel.cross_at(x, y));
+                        // The second half of a double click is not meant for what moved up.
+                        let again = self.erased.is_some_and(|at| at.elapsed() < DOUBLE);
+                        if cross.is_some() || !again {
+                            self.act(i, cross.map_or(Act::Picked(row), Act::Erased));
+                        }
                     }
                 } else if press && let Some(act) = under.and_then(|y| panel.act_at(x, y)) {
                     self.app.act(act);
                 }
                 continue;
             }
-            let (cells, area, from, _) = self.measure(i);
-            let scale = f64::from(self.windows[i].scale);
-            let cell = |at: f64, from: u32, each: u32, most: u16| {
-                (((at * scale - f64::from(from)) / f64::from(each)).max(0.) as u16)
-                    .min(most.saturating_sub(1))
+            let Some((x, y)) = self.over(i) else {
+                continue;
             };
-            let x = cell(e.position.0, from.0, cells.wide, area.width);
-            let y = cell(e.position.1, from.1, cells.high, area.height);
             if press {
                 self.held = true;
                 self.last = Some(self.windows[i].screen.clone());
@@ -655,6 +698,8 @@ impl KeyboardHandler for Client {
             Keysym::Tab => Input::Next,
             Keysym::ISO_Left_Tab => Input::Back,
             Keysym::Return | Keysym::KP_Enter => Input::Enter,
+            Keysym::BackSpace => Input::Erase,
+            Keysym::Delete | Keysym::KP_Delete if self.app.panel().is_some() => Input::Erase,
             Keysym::space => Input::Char(' '),
             _ => match key.utf8.as_deref().and_then(|s| s.chars().next()) {
                 Some(c) if !c.is_control() => Input::Char(c),

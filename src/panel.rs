@@ -25,7 +25,7 @@ impl Size {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub struct Row {
     pub icon: Option<char>,
     pub name: String,
@@ -34,6 +34,8 @@ pub struct Row {
     pub key: Option<char>,
     /// How full its slider is, from 0 to 1, if it has one.
     pub level: Option<f32>,
+    /// Show a cross, for getting rid of just this one. Delete does it too.
+    pub erase: bool,
 }
 
 impl Row {
@@ -43,7 +45,7 @@ impl Row {
             name: name.into(),
             note: key.to_uppercase().collect(),
             key: Some(key),
-            level: None,
+            ..Self::default()
         }
     }
 }
@@ -147,6 +149,10 @@ pub struct Panel {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     Picked(usize),
+    /// Get rid of this row, which has `erase`.
+    Erased(usize),
+    /// The fact's large icon was clicked.
+    Icon,
     /// A row's slider moved, or the fact's when there is no row. From 0 to 1.
     Slid(Option<usize>, f32),
     /// Turn to the month this many along, or back.
@@ -184,6 +190,10 @@ pub(crate) const STEP: f32 = 0.05;
 const TRACK: f32 = 120.;
 const AFTER: f32 = 44.;
 pub(crate) const LARGE: f32 = 40.;
+/// Where a fact's large words start, after its icon.
+pub(crate) const WORDS: f32 = SIDE + 42.;
+/// A row's cross, and the space before it.
+pub(crate) const CROSS: f32 = 22.;
 /// How tall a chart's tallest bar is.
 pub(crate) const TALL: f32 = 56.;
 const HEADING: f32 = 49.;
@@ -256,6 +266,10 @@ impl Panel {
     /// What clicking here would do, away from rows and sliders.
     pub(crate) fn act_at(&self, x: f32, y: f32) -> Option<Act> {
         self.places().find_map(|(top, item)| match item {
+            Item::Fact(_) => {
+                let over = (top..top + 10. + LARGE).contains(&y) && (0. ..WORDS).contains(&x);
+                over.then_some(Act::Icon)
+            }
             Item::Banner(..) => (y >= top && y < top + BANNER).then_some(Act::Home),
             Item::Month(_) if y >= top + TURN && y < top + TURN + ARROW => self
                 .arrows()
@@ -280,6 +294,25 @@ impl Panel {
             return None;
         }
         self.rows().position(|(top, _)| y >= top && y < top + HIGH)
+    }
+
+    pub(crate) fn erases(&self, row: usize) -> bool {
+        self.rows().nth(row).is_some_and(|(_, row)| row.erase)
+    }
+
+    /// The row whose cross is under this point, with room around it because it is small.
+    pub(crate) fn cross_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.row_at(x, y)
+            .filter(|row| x >= self.width - SIDE - CROSS && self.erases(*row))
+    }
+
+    /// Which row to light once this one has gone: the next, or the one before if it was the last.
+    pub(crate) fn after_erasing(&self, row: usize) -> usize {
+        if self.erases(row) {
+            row
+        } else {
+            row.saturating_sub(1)
+        }
     }
 
     /// How far the middle can scroll, when only `high` of the panel fits on the screen.
@@ -378,6 +411,7 @@ impl Panel {
             Input::Right => return slide(STEP),
             Input::Next => return Some(Act::Next),
             Input::Back => return Some(Act::Back),
+            Input::Erase => return self.erases(*chosen).then_some(Act::Erased(*chosen)),
             Input::Char(c) if c != ' ' => {
                 let same = |k: char| k.to_lowercase().eq(c.to_lowercase());
                 let row = self.rows().position(|(_, row)| row.key.is_some_and(same));
@@ -539,6 +573,32 @@ mod tests {
     }
 
     #[test]
+    fn one_row_can_be_erased() {
+        let message = |name| {
+            Item::Row(Row {
+                erase: true,
+                ..Row::new(' ', name, ' ')
+            })
+        };
+        let clear = || Item::Row(Row::new(' ', "Clear all", 'c'));
+        let with = |items| Panel { items, ..panel() };
+        let p = with(vec![message("One"), message("Two"), Item::Line, clear()]);
+        assert_eq!(p.key(&mut 1, Input::Erase), Some(Act::Erased(1)));
+        assert_eq!(p.key(&mut 2, Input::Erase), None, "it has no cross");
+        assert_eq!(p.key(&mut 1, Input::Enter), Some(Act::Picked(1)));
+
+        let y = EDGE + HEAD + GAP + HIGH + 5.;
+        assert_eq!(p.cross_at(p.width - SIDE - 4., y), Some(1));
+        assert_eq!(p.cross_at(p.width / 2., y), None, "its words");
+        assert_eq!(p.cross_at(p.width - SIDE - 4., y + HIGH + 9.), None);
+
+        let less = with(vec![message("One"), Item::Line, clear()]);
+        assert_eq!(less.after_erasing(0), 0, "the next one moved up");
+        assert_eq!(less.after_erasing(1), 0, "never on to Clear all");
+        assert_eq!(with(vec![clear()]).after_erasing(0), 0);
+    }
+
+    #[test]
     fn a_short_screen_scrolls_to_the_lit_row() {
         let row = |name| Item::Row(Row::new(' ', name, 'x'));
         let p = Panel {
@@ -608,6 +668,10 @@ mod tests {
         assert_eq!(p.key(&mut first, Input::Right), slid(None, 0.45));
         assert_eq!(p.key(&mut first, Input::Left), slid(None, 0.35));
         assert_eq!(p.key(&mut second, Input::Right), slid(Some(1), 1.));
+
+        let top = p.places().next().unwrap().0;
+        assert_eq!(p.act_at(SIDE + 10., top + 20.), Some(Act::Icon));
+        assert_eq!(p.act_at(SIDE + 100., top + 20.), None, "the large words");
 
         let tracks: Vec<_> = p.tracks().collect();
         assert_eq!(tracks.len(), 2);

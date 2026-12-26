@@ -5,7 +5,8 @@
 use chrono::{Datelike, Local, Months, NaiveDate, TimeDelta};
 use gristle::{Buffer, Memory, Rect, Style, Theme, Ui, frame};
 use rumble::{
-    Act, App, BAR, Canvas, Chart, Day, Fact, Item, Meter, Month, Painter, Panel, Row, Week, icon,
+    Act, App, BAR, Canvas, Chart, Day, Fact, Item, Meter, Month, Painter, Panel, Row, Week, hover,
+    icon,
 };
 use std::time::Duration;
 
@@ -42,7 +43,10 @@ fn painter() -> Painter {
         "message-square",
         "download",
         "eject",
-        "calendar"
+        "calendar",
+        "wifi-high",
+        "wifi-low",
+        "wifi-off"
     ];
     Painter::new("JetBrains Mono", 14., &icons).solid(0.95)
 }
@@ -75,6 +79,9 @@ const MESSAGE: char = icon(24);
 const DOWNLOAD: char = icon(25);
 const EJECT: char = icon(26);
 const CALENDAR: char = icon(27);
+const WIFI_FAIR: char = icon(28);
+const WIFI_WEAK: char = icon(29);
+const WIFI_OFF: char = icon(30);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
@@ -116,6 +123,15 @@ const NETWORKS: [(&str, i32); 4] = [
     ("Corner Cafe", 47),
     ("Printer", 21),
 ];
+
+/// The icon and the word for how strong a network is.
+fn signal(strength: i32) -> (char, &'static str) {
+    match strength {
+        60.. => (WIFI, "Strong"),
+        40.. => (WIFI_FAIR, "Fair"),
+        _ => (WIFI_WEAK, "Weak"),
+    }
+}
 
 const SIZES: [&str; 4] = ["100%", "125%", "150%", "200%"];
 
@@ -226,8 +242,7 @@ fn row(icon: char, name: &str, note: &str) -> Item {
         icon: Some(icon),
         name: name.into(),
         note: note.into(),
-        key: None,
-        level: None,
+        ..Row::default()
     })
 }
 
@@ -260,26 +275,25 @@ impl Voice {
 }
 
 impl App for Bar {
-    fn bar(&mut self, ui: &mut Ui) {
+    fn bar(&mut self, ui: &mut Ui, over: Option<(u16, u16)>) {
         let (all, t) = (ui.area(), ui.theme);
         for i in 0..4 {
-            if ui.tab(
-                Rect {
-                    x: 1 + i as u16 * 4,
-                    width: 4,
-                    ..all
-                },
-                &(i + 1).to_string(),
-                self.space == i,
-            ) {
+            let part = Rect {
+                x: 1 + i as u16 * 4,
+                width: 4,
+                ..all
+            };
+            if ui.tab(part, &(i + 1).to_string(), self.space == i) {
                 self.space = i;
             }
+            hover(ui, part, over);
         }
         let icons: Vec<_> = self.icons().collect();
         let right = all.width.saturating_sub(icons.len() as u16 * 4);
         for (i, (icon, opens)) in icons.into_iter().enumerate() {
             let icon = match opens {
                 Open::Sound if self.sound.muted => SILENT,
+                Open::Wifi => self.wifi_icon(),
                 _ => icon,
             };
             let part = Rect {
@@ -292,14 +306,15 @@ impl App for Bar {
                 self.show((!on).then_some(opens));
             }
             ui.buf.set_style(part, Style::new().fg(t.soft));
+            hover(ui, part, over);
         }
 
         // The clock stays in the middle, with two switches on each side if they fit.
         let wide = self.clock.chars().count() as u16;
         let x = all.width.saturating_sub(wide) / 2;
         let clock = Rect {
-            x,
-            width: wide,
+            x: x.saturating_sub(1),
+            width: wide + 2,
             ..all
         };
         let on = self.open == Some(Open::Calendar);
@@ -307,6 +322,7 @@ impl App for Bar {
             self.show((!on).then_some(Open::Calendar));
         }
         ui.buf.set_style(clock, Style::new().fg(t.text));
+        hover(ui, clock, over);
         if x < 16 + 10 || x + wide + 10 > right {
             return;
         }
@@ -322,6 +338,7 @@ impl App for Bar {
             }
             let ink = if self.switches[i] { t.accent } else { t.quiet };
             ui.buf.set_style(part, Style::new().fg(ink));
+            hover(ui, part, over);
         }
     }
 
@@ -352,6 +369,11 @@ impl App for Bar {
                     self.light = level.max(0.05);
                 }
             }
+            (Open::Notices, None) => {
+                if let Act::Erased(row) = act {
+                    self.notices.remove(row);
+                }
+            }
             (_, None) => {}
             (Open::Display, Some(row)) => self.size = row,
             (Open::Battery, Some(row)) if row < MODES.len() => self.mode = row,
@@ -363,13 +385,10 @@ impl App for Bar {
                 let device = &mut self.devices[row - 1];
                 device.connected = !device.connected;
             }
-            (Open::Notices, Some(row)) if row < self.notices.len() => {
-                self.notices.remove(row);
-            }
-            (Open::Notices, _) => self.notices.clear(),
+            (Open::Notices, Some(row)) if row == self.notices.len() => self.notices.clear(),
             (Open::Usb, Some(1)) => self.ejected = true,
             // Only an example, so nothing really happens.
-            (Open::Usb | Open::Power, _) => self.show(None),
+            (Open::Usb | Open::Notices | Open::Power, _) => self.show(None),
         }
     }
 
@@ -485,9 +504,10 @@ impl Bar {
     }
 
     fn act_on_sound(&mut self, act: Act) {
-        let first_app = OUTPUTS.len();
+        let first_app = 1 + OUTPUTS.len();
         match act {
-            Act::Picked(row) if row < first_app => self.output = row,
+            Act::Icon | Act::Picked(0) => self.sound.muted = !self.sound.muted,
+            Act::Picked(row) if row < first_app => self.output = row - 1,
             Act::Picked(row) => match self.apps.get_mut(row - first_app) {
                 Some(app) => app.muted = !app.muted,
                 None => self.mic = !self.mic,
@@ -501,33 +521,41 @@ impl Bar {
                     app.slide(level);
                 }
             }
-            Act::Letter('m' | 'M') => self.sound.muted = !self.sound.muted,
             _ => {}
+        }
+    }
+
+    fn wifi_icon(&self) -> char {
+        if self.wifi {
+            signal(NETWORKS[self.network].1).0
+        } else {
+            WIFI_OFF
         }
     }
 
     fn wifi_panel(&self) -> Panel {
         let (name, strength) = NETWORKS[self.network];
+        let note = format!("{} signal", signal(strength).1);
         let (large, name, note) = if self.wifi {
-            (format!("{strength}%"), name, "Signal")
+            (name, "Connected", note.as_str())
         } else {
-            ("Off".into(), "Not connected", "")
+            ("Off", "Not connected", "")
         };
         let mut items = vec![
-            fact(WIFI, &large, name, note),
+            fact(self.wifi_icon(), large, name, note),
             Item::Line,
-            row(WIFI, "Wi-Fi", on_off(self.wifi)),
+            row(
+                if self.wifi { WIFI } else { WIFI_OFF },
+                "Wi-Fi",
+                on_off(self.wifi),
+            ),
         ];
         if self.wifi {
             items.push(Item::Heading("Networks".into()));
             for (i, (name, strength)) in NETWORKS.into_iter().enumerate() {
-                let note = match strength {
-                    _ if i == self.network => "In use",
-                    60.. => "Strong",
-                    40.. => "Fair",
-                    _ => "Weak",
-                };
-                items.push(row(WIFI, name, note));
+                let (icon, word) = signal(strength);
+                let note = if i == self.network { "In use" } else { word };
+                items.push(row(icon, name, note));
             }
         }
         let start = if self.wifi { self.network + 1 } else { 0 };
@@ -549,10 +577,11 @@ impl Bar {
         if self.bluetooth {
             items.push(Item::Heading("Your devices".into()));
             for d in &self.devices {
-                let note = if d.connected {
-                    format!("Connected, {}%", d.battery)
-                } else {
-                    "Not connected".into()
+                // The first one's battery is already at the top.
+                let note = match first {
+                    _ if !d.connected => "Not connected".into(),
+                    Some(first) if std::ptr::eq(first, d) => "Connected".into(),
+                    _ => format!("Connected, {}%", d.battery),
                 };
                 items.push(row(d.icon, d.name, &note));
             }
@@ -575,8 +604,7 @@ impl Bar {
                 icon: None,
                 name: name.into(),
                 note: if i == self.size { "In use" } else { "" }.into(),
-                key: None,
-                level: None,
+                ..Row::default()
             }));
         }
         Panel {
@@ -588,7 +616,15 @@ impl Bar {
         let mut items: Vec<_> = self
             .notices
             .iter()
-            .map(|(icon, words, when)| row(*icon, words, when))
+            .map(|(icon, words, when)| {
+                Item::Row(Row {
+                    icon: Some(*icon),
+                    name: (*words).into(),
+                    note: (*when).into(),
+                    erase: true,
+                    ..Row::default()
+                })
+            })
             .collect();
         if items.is_empty() {
             items.push(Item::Info("Nothing new".into(), String::new()));
@@ -607,7 +643,7 @@ impl Bar {
             vec![fact(USB, "Safe", "Holiday photos", "You can unplug it now")]
         } else {
             vec![
-                fact(USB, "12 GB", "Holiday photos", "Free of 64 GB"),
+                fact(USB, "12 GB", "Free of 64 GB", "Holiday photos"),
                 Item::Line,
                 Item::Row(Row::new(FOLDER, "Open", 'o')),
                 Item::Row(Row::new(EJECT, "Eject", 'e')),
@@ -622,8 +658,8 @@ impl Bar {
                 icon: Some(icon),
                 name: name.into(),
                 note,
-                key: None,
                 level,
+                ..Row::default()
             })
         };
         let mut items = vec![
@@ -634,6 +670,12 @@ impl Bar {
                 note: "Playing: Radio".into(),
                 level: Some(self.sound.level),
                 dim: self.sound.muted,
+            }),
+            Item::Line,
+            Item::Row(if self.sound.muted {
+                Row::new(SOUND, "Unmute", 'm')
+            } else {
+                Row::new(SILENT, "Mute", 'm')
             }),
             Item::Heading("Play through".into()),
         ];
@@ -654,7 +696,7 @@ impl Bar {
         items.push(row(icon, "Built-in microphone", note.into(), None));
         Panel {
             title: "Sound".into(),
-            start: self.output,
+            start: self.output + 1,
             width: 412.,
             items,
             middle: false,
@@ -669,8 +711,7 @@ impl Bar {
                 icon: None,
                 name: name.into(),
                 note: note.into(),
-                key: None,
-                level: None,
+                ..Row::default()
             })
         };
         let bars = HOURS.iter().enumerate().map(|(i, &full)| rumble::Bar {
@@ -759,7 +800,7 @@ fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
     let (width, height) = (u32::from(cols) * cells.wide, cells.high);
     let mut grid = Buffer::empty(Rect::new(0, 0, cols, 1));
     frame(&mut grid, theme, &mut Memory::default(), None, |ui| {
-        app.bar(ui)
+        app.bar(ui, None)
     });
     let mut bytes = vec![0; (width * height * 4) as usize];
     let mut canvas = Canvas {

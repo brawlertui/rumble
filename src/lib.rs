@@ -12,8 +12,18 @@ pub const ROW: f32 = 22.;
 /// Empty space inside a pop-up's edge.
 pub const PAD: f32 = 10.;
 
+/// Tint a part of the bar that can be clicked, while the pointer is over it.
+pub fn hover(ui: &mut gristle::Ui, part: gristle::Rect, over: Option<(u16, u16)>) {
+    if over.is_some_and(|at| part.contains(at.into())) {
+        let [r, g, b] = paint::mix(ui.theme.window, ui.theme.quiet, 0.16);
+        let tint = gristle::Style::new().bg(gristle::Color::Rgb(r, g, b));
+        ui.buf.set_style(part.intersection(ui.buf.area), tint);
+    }
+}
+
 pub trait App {
-    fn bar(&mut self, ui: &mut gristle::Ui);
+    /// `over` is the cell the pointer is on, for `hover`.
+    fn bar(&mut self, ui: &mut gristle::Ui, over: Option<(u16, u16)>);
     /// A pop-up made of Gristle's parts.
     fn popup(&mut self, _ui: &mut gristle::Ui) {}
     /// That pop-up's size in cells, while it is open.
