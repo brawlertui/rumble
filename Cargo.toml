@@ -19,3 +19,5 @@ rustix = { version = "1", features = ["event"] }
 
 [dev-dependencies]
 chrono = "0.4"
+# So that an example can open in a terminal too.
+gristle = { path = "../gristle" }
