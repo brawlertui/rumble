@@ -61,7 +61,7 @@ pub(crate) fn rgb(c: Color, or: Color) -> [u8; 3] {
 }
 
 impl Canvas<'_> {
-    fn dot(&mut self, x: i32, y: i32, c: [u8; 3], alpha: u8) {
+    pub(crate) fn dot(&mut self, x: i32, y: i32, c: [u8; 3], alpha: u8) {
         if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height {
             return;
         }

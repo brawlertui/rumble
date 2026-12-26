@@ -1,8 +1,11 @@
 //! Pictures from files, read in the background and cut to size.
 //!
 //! A large photograph takes a moment to read, so a small copy can be kept for next time.
-use crate::Canvas;
-use image::{DynamicImage, RgbImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use image::{
+    DynamicImage, RgbImage,
+    codecs::jpeg::JpegEncoder,
+    imageops::{self, FilterType},
+};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -120,11 +123,7 @@ impl Pictures {
             return Some(whole);
         }
         let key = (file.to_owned(), size);
-        Some(
-            self.small
-                .entry(key)
-                .or_insert_with(|| image::imageops::thumbnail(whole, size.0.max(1), size.1.max(1))),
-        )
+        Some(self.small.entry(key).or_insert_with(|| cut(whole, size)))
     }
 
     /// Whether it is still being read.
@@ -138,6 +137,16 @@ impl Drop for Pictures {
         self.wanted.0.lock().unwrap().done = true;
         self.wanted.1.notify_all();
     }
+}
+
+/// The middle of a picture, made smaller to fill `size`.
+fn cut(whole: &RgbImage, size: Size) -> RgbImage {
+    let (wide, high) = whole.dimensions();
+    let size = (size.0.max(1), size.1.max(1));
+    let fits = (high * size.0 / size.1).clamp(1, wide);
+    let tall = (wide * size.1 / size.0).clamp(1, high);
+    let part = imageops::crop_imm(whole, (wide - fits) / 2, (high - tall) / 2, fits, tall);
+    imageops::thumbnail(&*part, size.0, size.1)
 }
 
 fn next((wanted, changed): &(Mutex<Wanted>, Condvar)) -> Option<(PathBuf, Size)> {
@@ -198,33 +207,6 @@ fn keep(copy: &Path, picture: &RgbImage) -> Option<()> {
     Some(())
 }
 
-impl Canvas<'_> {
-    /// Draw a picture with its top left corner here. `dim` is from 0, as it is, to 1, all `shade`.
-    pub(crate) fn picture(&mut self, x: i32, y: i32, picture: &RgbImage, shade: [u8; 3], dim: f32) {
-        let dim = (dim.clamp(0., 1.) * 256.) as u32;
-        let shade = shade.map(|c| u32::from(c) * dim);
-        let wide = picture.width() as i32;
-        let from = (-x).clamp(0, wide);
-        let to = (self.width as i32 - x).clamp(from, wide);
-        if from == to {
-            return;
-        }
-        for (row, line) in picture.as_raw().chunks_exact(wide as usize * 3).enumerate() {
-            let y = y + row as i32;
-            if y < 0 || y >= self.height as i32 {
-                continue;
-            }
-            let start = (y as usize * self.width as usize + (x + from) as usize) * 4;
-            let line = &line[from as usize * 3..to as usize * 3];
-            let dots = self.bytes[start..].as_chunks_mut::<4>().0.iter_mut();
-            for (dot, new) in dots.zip(line.as_chunks::<3>().0) {
-                let c = |i: usize| ((u32::from(new[i]) * (256 - dim) + shade[i]) >> 8) as u8;
-                dot.copy_from_slice(&[c(2), c(1), c(0), 255]);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,18 +254,18 @@ mod tests {
     }
 
     #[test]
-    fn one_partly_off_the_screen_is_cut_off() {
-        let white = RgbImage::from_pixel(4, 4, image::Rgb([255; 3]));
-        for (x, y, shown) in [(0, 0, 16), (-2, -1, 6), (4, 3, 4), (9, 0, 0), (-9, 0, 0)] {
-            let mut bytes = vec![0; 6 * 5 * 4];
-            let mut to = Canvas {
-                bytes: &mut bytes,
-                width: 6,
-                height: 5,
+    fn a_slice_is_the_middle_and_is_not_squashed() {
+        let mut wide = RgbImage::new(90, 40);
+        for (x, _, dot) in wide.enumerate_pixels_mut() {
+            dot.0 = if (40..50).contains(&x) {
+                [255; 3]
+            } else {
+                [0; 3]
             };
-            to.picture(x, y, &white, [0; 3], 0.);
-            let lit = bytes.chunks(4).filter(|d| d[3] == 255).count();
-            assert_eq!(lit, shown, "at {x}, {y}");
         }
+        let slice = cut(&wide, (5, 20));
+        assert_eq!(slice.dimensions(), (5, 20));
+        assert!(slice.pixels().all(|dot| dot.0 == [255; 3]));
+        assert_eq!(cut(&wide, (0, 0)).dimensions(), (1, 1));
     }
 }
