@@ -275,7 +275,7 @@ impl Voice {
 }
 
 impl App for Bar {
-    fn bar(&mut self, ui: &mut Ui, over: Option<(u16, u16)>) {
+    fn bar(&mut self, ui: &mut Ui, over: Option<(u16, u16)>, here: bool) {
         let (all, t) = (ui.area(), ui.theme);
         for i in 0..4 {
             let part = Rect {
@@ -301,7 +301,7 @@ impl App for Bar {
                 width: 4,
                 ..all
             };
-            let on = self.open == Some(opens);
+            let on = here && self.open == Some(opens);
             if ui.tab(part, &format!("{icon} "), on) {
                 self.show((!on).then_some(opens));
             }
@@ -317,7 +317,7 @@ impl App for Bar {
             width: wide + 2,
             ..all
         };
-        let on = self.open == Some(Open::Calendar);
+        let on = here && self.open == Some(Open::Calendar);
         if ui.tab(clock, &self.clock, on) {
             self.show((!on).then_some(Open::Calendar));
         }
@@ -800,7 +800,7 @@ fn pictures(folder: &str, scale: f32) -> std::io::Result<()> {
     let (width, height) = (u32::from(cols) * cells.wide, cells.high);
     let mut grid = Buffer::empty(Rect::new(0, 0, cols, 1));
     frame(&mut grid, theme, &mut Memory::default(), None, |ui| {
-        app.bar(ui, None)
+        app.bar(ui, None, true)
     });
     let mut bytes = vec![0; (width * height * 4) as usize];
     let mut canvas = Canvas {

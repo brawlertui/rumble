@@ -360,6 +360,14 @@ impl Client {
         Some((x, cell(y, from.1, cells.high, area.height)))
     }
 
+    /// Whether the pop-up is on the same screen as this window.
+    fn here(&self, i: usize) -> bool {
+        let screen = &self.windows[i].screen;
+        self.windows
+            .iter()
+            .any(|w| w.popup.is_some() && w.screen == *screen)
+    }
+
     fn act(&mut self, i: usize, act: Act) {
         self.app.act(act);
         if let (Act::Erased(row), Some(panel)) = (act, self.app.panel()) {
@@ -385,6 +393,7 @@ impl Client {
         }
         let area = self.measure(i).1;
         let over = self.over(i);
+        let here = self.here(i);
         let Self {
             windows,
             app,
@@ -398,7 +407,7 @@ impl Client {
             if popup {
                 app.popup(ui)
             } else {
-                app.bar(ui, over)
+                app.bar(ui, over, here)
             }
         });
     }
@@ -428,6 +437,7 @@ impl Client {
             }
             let (cells, area, from, (width, height)) = self.measure(i);
             let over = self.over(i);
+            let here = self.here(i);
             let Self {
                 windows,
                 app,
@@ -460,7 +470,7 @@ impl Client {
                     if popup {
                         app.popup(ui)
                     } else {
-                        app.bar(ui, over)
+                        app.bar(ui, over, here)
                     }
                 });
                 if w.shown.as_ref() == Some(&w.grid) {
@@ -668,7 +678,16 @@ impl PointerHandler for Client {
             let Some((x, y)) = self.over(i) else {
                 continue;
             };
+            let mut i = i;
             if press {
+                // A pop-up left open on another screen closes, so this click can open it here.
+                let screen = self.windows[i].screen.clone();
+                let away = |w: &Window| w.popup.is_some() && w.screen != screen;
+                if self.windows.iter().any(away) {
+                    self.app.close();
+                    i -= self.windows[..i].iter().filter(|w| away(w)).count();
+                    self.windows.retain(|w| !away(w));
+                }
                 self.held = true;
                 self.last = Some(self.windows[i].screen.clone());
             }

@@ -22,8 +22,9 @@ pub fn hover(ui: &mut gristle::Ui, part: gristle::Rect, over: Option<(u16, u16)>
 }
 
 pub trait App {
-    /// `over` is the cell the pointer is on, for `hover`.
-    fn bar(&mut self, ui: &mut gristle::Ui, over: Option<(u16, u16)>);
+    /// `over` is the cell the pointer is on, for `hover`. `here` is whether the pop-up is open
+    /// on this bar's screen, as there is a bar on each.
+    fn bar(&mut self, ui: &mut gristle::Ui, over: Option<(u16, u16)>, here: bool);
     /// A pop-up made of Gristle's parts.
     fn popup(&mut self, _ui: &mut gristle::Ui) {}
     /// That pop-up's size in cells, while it is open.
