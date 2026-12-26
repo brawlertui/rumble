@@ -79,6 +79,23 @@ impl Canvas<'_> {
         self.back(x, y, w, h, c, 1.);
     }
 
+    /// Light around something bright, which fades out `far` dots away.
+    pub(crate) fn glow(&mut self, x: u32, y: u32, w: u32, h: u32, far: u32, c: [u8; 3]) {
+        let away = |at: u32, from: u32, long: u32| {
+            from.saturating_sub(at)
+                .max((at + 1).saturating_sub(from + long))
+        };
+        for row in y.saturating_sub(far)..y + h + far {
+            for col in x.saturating_sub(far)..x + w + far {
+                let (dx, dy) = (away(col, x, w) as f32, away(row, y, h) as f32);
+                let near = 1. - (dx * dx + dy * dy).sqrt() / (far + 1) as f32;
+                if near > 0. {
+                    self.dot(col as i32, row as i32, c, (near * near * 90.) as u8);
+                }
+            }
+        }
+    }
+
     /// A background, which lets some of what's behind the window through unless `solid` is 1.
     fn back(&mut self, x: u32, y: u32, w: u32, h: u32, c: [u8; 3], solid: f32) {
         // Wayland wants colours already dimmed by how solid they are.
@@ -206,7 +223,7 @@ impl Painter {
     }
 
     /// Words on one line, halfway down a space `high` pixels tall. Gives back how wide they are.
-    fn words(
+    pub(crate) fn words(
         &mut self,
         words: &str,
         size: Size,
@@ -796,7 +813,7 @@ fn faint(t: &Theme) -> Color {
 }
 
 /// How far apart two colours are to the eye, from 1 to 21. Small words need 4.5.
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+pub(crate) fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     let light = |c: [u8; 3]| {
         let [r, g, b] = c.map(|n| {
             let n = f32::from(n) / 255.;

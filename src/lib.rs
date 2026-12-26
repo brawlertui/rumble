@@ -1,12 +1,15 @@
 //! Rumble shows Gristle's parts on the desktop, with no terminal.
 mod desktop;
+mod hud;
 mod paint;
 mod panel;
 mod typing;
+mod window;
 pub use desktop::run;
 pub use paint::{Canvas, Cells, Painter, icon};
 pub use panel::{Act, Bar, Chart, Day, Fact, Item, Meter, Month, Panel, Row, Size, Week};
 use std::time::Duration;
+pub use window::window;
 
 pub const BAR: f32 = 30.;
 pub const ROW: f32 = 22.;
