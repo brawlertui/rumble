@@ -8,6 +8,8 @@ pub enum Size {
     Small,
     /// What you can choose.
     Normal,
+    /// The name of the picture that is chosen. Always bold.
+    Title,
     /// The one fact a panel is about.
     Large,
     /// The one fact in a panel that is about nothing else. Always bold.
@@ -19,6 +21,7 @@ impl Size {
         match self {
             Size::Small => 12.,
             Size::Normal => 14.,
+            Size::Title => 24.,
             Size::Large => 34.,
             Size::Huge => 48.,
         }
