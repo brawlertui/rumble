@@ -1,8 +1,8 @@
 # Rumble
 
-A toolkit for fast desktop apps that open in their own window.
+An interface toolkit for fast desktop apps, bars and pop-ups.
 
-**Status: planning.** There's no code to use yet.
+**Status: planning.** There's no code to use yet. What comes first is in the [roadmap](ROADMAP.md).
 
 - **Quick to open.** Small and light on memory
 - **Sharp at any size.** Text and icons stay crisp on every screen
