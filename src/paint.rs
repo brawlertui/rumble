@@ -53,7 +53,7 @@ pub struct Canvas<'a> {
     pub height: u32,
 }
 
-fn rgb(c: Color, or: Color) -> [u8; 3] {
+pub(crate) fn rgb(c: Color, or: Color) -> [u8; 3] {
     match (c, or) {
         (Color::Rgb(r, g, b), _) | (_, Color::Rgb(r, g, b)) => [r, g, b],
         _ => [255, 0, 255],
@@ -75,7 +75,7 @@ impl Canvas<'_> {
         self.bytes[at + 3] = (a + (old * (255 - a) + 127) / 255) as u8;
     }
 
-    fn block(&mut self, x: u32, y: u32, w: u32, h: u32, c: [u8; 3]) {
+    pub(crate) fn block(&mut self, x: u32, y: u32, w: u32, h: u32, c: [u8; 3]) {
         self.back(x, y, w, h, c, 1.);
     }
 
@@ -701,16 +701,22 @@ impl Painter {
         let area = grid.area;
         // Every background first, so an icon wider than its cell is not cut off by its neighbour.
         for y in 0..area.height {
+            let (mut own, mut left) = (0, 0);
             for x in 0..area.width {
+                // The cells a wide letter spreads over look like the one it starts in.
+                if left == 0 {
+                    (own, left) = (x, gristle::wide(grid[(x, y)].symbol()).max(1));
+                }
+                left -= 1;
+                let cell = &grid[(own, y)];
                 let (px, py) = place(x, y);
-                to.back(
-                    px,
-                    py,
-                    cells.wide,
-                    cells.high,
-                    rgb(grid[(x, y)].bg, theme.window),
-                    self.solid,
-                );
+                let back = rgb(cell.bg, theme.window);
+                to.back(px, py, cells.wide, cells.high, back, self.solid);
+                if cell.modifier.contains(Modifier::UNDERLINED) {
+                    let line = (2. * cells.scale).round() as u32;
+                    let ink = rgb(cell.underline_color, cell.fg);
+                    to.block(px, py + cells.high - line, cells.wide, line, ink);
+                }
             }
         }
         for y in 0..area.height {
@@ -718,16 +724,6 @@ impl Painter {
                 let cell = &grid[(x, y)];
                 let (px, py) = place(x, y);
                 let ink = rgb(cell.fg, theme.text);
-                if cell.modifier.contains(Modifier::UNDERLINED) {
-                    let line = (2. * cells.scale).round() as u32;
-                    to.block(
-                        px,
-                        py + cells.high - line,
-                        cells.wide,
-                        line,
-                        rgb(cell.underline_color, cell.fg),
-                    );
-                }
                 // Lines and blocks are drawn exactly, so they always meet. [left, right, up, down]
                 let arms = match cell.symbol() {
                     " " => continue,
@@ -849,6 +845,33 @@ mod tests {
             "the line has no gaps"
         );
         assert!(!lit(10, 0) && !lit(10, 19), "and it stays thin");
+    }
+
+    #[test]
+    fn a_wide_letter_keeps_its_background() {
+        let theme = Theme::default();
+        let mut grid = Buffer::empty(Rect::new(0, 0, 3, 1));
+        let style = Style::new().fg(theme.text).bg(theme.raised);
+        grid.set_string(0, 0, "語", style.add_modifier(Modifier::UNDERLINED));
+        let cells = Cells {
+            scale: 1.,
+            wide: 9,
+            high: 20,
+        };
+        let mut bytes = vec![0; 27 * 20 * 4];
+        let mut to = Canvas {
+            bytes: &mut bytes,
+            width: 27,
+            height: 20,
+        };
+        Painter::new("monospace", 14., &[]).paint(&grid, &theme, cells, (0, 0), false, &mut to);
+        let is = |x: usize, y: usize, c| {
+            let [r, g, b] = rgb(c, c);
+            bytes[(y * 27 + x) * 4..][..4] == [b, g, r, 255]
+        };
+        assert!((0..18).all(|x| is(x, 0, theme.raised)), "both halves");
+        assert!((0..18).all(|x| is(x, 19, theme.text)), "one unbroken line");
+        assert!(is(18, 0, theme.window) && is(18, 19, theme.window));
     }
 
     #[test]
