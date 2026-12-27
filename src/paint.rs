@@ -152,6 +152,18 @@ impl Painter {
         self
     }
 
+    /// Fill a canvas with the window background, using the same opacity as a panel.
+    pub(crate) fn fill_window(&self, theme: &Theme, to: &mut Canvas) {
+        to.back(
+            0,
+            0,
+            to.width,
+            to.height,
+            rgb(theme.window, theme.window),
+            self.solid,
+        );
+    }
+
     pub fn cells(&mut self, scale: f32, row: f32) -> Cells {
         let high = (row * scale).round() as u32;
         let text = self.shape("0", false, self.size * scale, high as f32);

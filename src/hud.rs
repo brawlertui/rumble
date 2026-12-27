@@ -3,7 +3,7 @@
 //! This is a runner, not a look. [`crate::Hud`] is still the look for a Gristle page.
 use crate::{
     Act, Canvas, Painter, Panel,
-    panel::{EDGE, HEAD, HIGH, STEP},
+    panel::{HIGH, STEP},
 };
 use gristle::{Input, Theme};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -392,18 +392,9 @@ fn paint_host(
             height: high,
         },
     );
-    let sample_x = (wide / 2).min(wide.saturating_sub(1));
-    let sample_y = (((HEAD + EDGE + 4.) * scale).round() as u32).min(high.saturating_sub(1));
-    let sample_at = ((sample_y * wide + sample_x) * 4) as usize;
-    let sample = [
-        bytes[sample_at],
-        bytes[sample_at + 1],
-        bytes[sample_at + 2],
-        bytes[sample_at + 3],
-    ];
-    for pixel in canvas.bytes.as_chunks_mut::<4>().0 {
-        pixel.copy_from_slice(&sample);
-    }
+    // The surrounding fill is the window colour, not a pixel from the panel.
+    // A short window can scroll a meter or the border under any sample point.
+    painter.fill_window(theme, canvas);
     let (left, top) = (real(place.0), real(place.1));
     for row in 0..high {
         let dest_y = top + row;
@@ -1138,7 +1129,10 @@ s::delegate_registry!(Client);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Canvas, Item, Meter, Painter};
+    use crate::{
+        Canvas, Item, Meter, Painter,
+        panel::{EDGE, HEAD},
+    };
     use gristle::Theme;
 
     #[test]
@@ -1412,5 +1406,233 @@ mod tests {
             },
         );
         assert!(small_bytes.chunks(4).any(|p| p[3] > 0));
+    }
+
+    fn tall_status_panel() -> Panel {
+        Panel {
+            title: "Status".into(),
+            width: 400.,
+            start: 0,
+            middle: false,
+            items: vec![
+                Item::Fact(crate::Fact {
+                    icon: ' ',
+                    large: "09:41:00".into(),
+                    name: "Time".into(),
+                    note: "made up".into(),
+                    level: None,
+                    dim: false,
+                }),
+                Item::Meter(Meter {
+                    name: "Battery".into(),
+                    note: "72%".into(),
+                    level: Some(0.72),
+                    wide: None,
+                }),
+                Item::Meter(Meter {
+                    name: "Processor".into(),
+                    note: "34%".into(),
+                    level: Some(0.34),
+                    wide: None,
+                }),
+                Item::Meter(Meter {
+                    name: "Memory".into(),
+                    note: "58%".into(),
+                    level: Some(0.58),
+                    wide: None,
+                }),
+                Item::Meter(Meter {
+                    name: "Network".into(),
+                    note: "Connected".into(),
+                    level: Some(1.),
+                    wide: None,
+                }),
+                Item::Line,
+                Item::Row(crate::Row::new(' ', "Pause updates", 'p')),
+                Item::Row(crate::Row::new(' ', "Close", 'c')),
+            ],
+        }
+    }
+
+    fn window_fill(painter: &Painter, theme: &Theme) -> [u8; 4] {
+        let mut bytes = [0; 4];
+        painter.fill_window(
+            theme,
+            &mut Canvas {
+                bytes: &mut bytes,
+                width: 1,
+                height: 1,
+            },
+        );
+        bytes
+    }
+
+    fn paint_window(
+        painter: &mut Painter,
+        panel: &Panel,
+        from: f32,
+        theme: &Theme,
+        scale: f32,
+        host: (u32, u32),
+    ) -> (Vec<u8>, u32, u32) {
+        let real = |n: u32| ((n as f32) * scale).round() as u32;
+        let (width, height) = (real(host.0).max(1), real(host.1).max(1));
+        let mut bytes = vec![0; (width * height * 4) as usize];
+        paint_host(
+            painter,
+            panel,
+            (0, from),
+            theme,
+            scale,
+            host,
+            &mut Canvas {
+                bytes: &mut bytes,
+                width,
+                height,
+            },
+        );
+        (bytes, width, height)
+    }
+
+    fn assert_padding_is_window(
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        place: (u32, u32, u32, u32),
+        scale: f32,
+        fill: [u8; 4],
+        label: &str,
+    ) {
+        let real = |n: u32| ((n as f32) * scale).round() as u32;
+        let left = real(place.0);
+        let top = real(place.1);
+        let right = real(place.0 + place.2).min(width);
+        let bottom = real(place.1 + place.3).min(height);
+        let mut seen = 0;
+        for y in 0..height {
+            for x in 0..width {
+                if x >= left && x < right && y >= top && y < bottom {
+                    continue;
+                }
+                seen += 1;
+                assert_eq!(
+                    pixel(bytes, width, x, y),
+                    fill,
+                    "{label} padding at {x},{y}"
+                );
+            }
+        }
+        assert!(seen > 0, "{label} has padding");
+    }
+
+    fn assert_short_wide_hit_testing(host: (u32, u32), asked: (u32, u32)) {
+        let place = panel_place(host, asked);
+        assert!(place.0 > 0, "the window is wider than the panel");
+        assert!(place.3 < asked.1, "the window is shorter than the panel");
+        assert_eq!(place.1, 0);
+        assert!(local_point(place, 0., 8.).is_none());
+        assert!(local_point(place, host.0 as f32 - 1., 8.).is_none());
+        assert!(local_point(place, place.0 as f32 + 8., 8.).is_some());
+        assert!(local_point(place, (place.0 + place.2) as f32 - 1., place.3 as f32 - 1.).is_some());
+        assert!(local_point(place, (place.0 + place.2) as f32, 8.).is_none());
+    }
+
+    #[test]
+    fn a_short_wide_window_keeps_the_window_fill_when_scrolled() {
+        let panel = tall_status_panel();
+        let asked = logical_panel(&panel);
+        assert_eq!(asked.0, 400);
+        assert!(asked.1 > 310, "the panel is taller than the short windows");
+        let mut painter = Painter::new("monospace", 14., &[]).solid(0.95);
+        for theme in [Theme::default(), Theme::CATPPUCCIN] {
+            let fill = window_fill(&painter, &theme);
+            for host in [(583, 290), (1180, 310)] {
+                assert_short_wide_hit_testing(host, asked);
+                let place = panel_place(host, asked);
+                let spare = panel.spare(place.3 as f32);
+                assert!(spare > 0., "{host:?} can scroll");
+                for scale in [1., 1.25, 1.5, 1.6] {
+                    let real = |n: u32| ((n as f32) * scale).round() as u32;
+                    let sample_x = real(place.0) + real(place.2) / 2;
+                    let sample_y = (((HEAD + EDGE + 4.) * scale).round() as u32)
+                        .min(real(place.3).saturating_sub(1));
+                    let mut dirty_sample = false;
+                    for from in [0., spare / 2., spare] {
+                        let (bytes, width, height) =
+                            paint_window(&mut painter, &panel, from, &theme, scale, host);
+                        let label = format!("{host:?} at {scale} from {from}");
+                        assert_padding_is_window(&bytes, width, height, place, scale, fill, &label);
+                        assert_eq!(
+                            pixel(&bytes, width, 0, sample_y.min(height - 1)),
+                            fill,
+                            "{label} left padding"
+                        );
+                        let sample = pixel(&bytes, width, sample_x, sample_y);
+                        if sample != fill {
+                            dirty_sample = true;
+                            assert_ne!(
+                                pixel(&bytes, width, 0, sample_y),
+                                sample,
+                                "{label} padding does not copy the scrolled sample"
+                            );
+                        }
+                        let mut saw_content = false;
+                        'panel: for y in real(place.1)..real(place.1 + place.3).min(height) {
+                            for x in real(place.0)..real(place.0 + place.2).min(width) {
+                                if pixel(&bytes, width, x, y) != fill {
+                                    saw_content = true;
+                                    break 'panel;
+                                }
+                            }
+                        }
+                        assert!(saw_content, "{label} still draws the panel");
+                    }
+                    if host.1 == 290 {
+                        assert!(
+                            dirty_sample,
+                            "{host:?} at {scale} can scroll a meter or border under the old sample"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_extremely_short_window_keeps_the_window_fill() {
+        let panel = tall_status_panel();
+        let asked = logical_panel(&panel);
+        let mut painter = Painter::new("monospace", 14., &[]).solid(0.95);
+        for theme in [Theme::default(), Theme::CATPPUCCIN] {
+            let fill = window_fill(&painter, &theme);
+            for host in [(583, 24), (1180, 16)] {
+                assert_short_wide_hit_testing(host, asked);
+                let place = panel_place(host, asked);
+                for scale in [1., 1.25, 1.5, 1.6] {
+                    let (bytes, width, height) =
+                        paint_window(&mut painter, &panel, 80., &theme, scale, host);
+                    let label = format!("short {host:?} at {scale}");
+                    assert_padding_is_window(&bytes, width, height, place, scale, fill, &label);
+                    let real = |n: u32| ((n as f32) * scale).round() as u32;
+                    assert_eq!(
+                        pixel(&bytes, width, 0, height / 2),
+                        fill,
+                        "{label} left padding"
+                    );
+                    assert_eq!(
+                        pixel(&bytes, width, width - 1, height / 2),
+                        fill,
+                        "{label} right padding"
+                    );
+                    let sample_x = real(place.0) + real(place.2) / 2;
+                    let sample_y = real(place.3).saturating_sub(1);
+                    assert_ne!(
+                        pixel(&bytes, width, sample_x, sample_y),
+                        fill,
+                        "{label} the short panel edge is not the window fill"
+                    );
+                }
+            }
+        }
     }
 }
