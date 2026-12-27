@@ -171,14 +171,31 @@ fn read(file: &Path, size: Size, kept: Option<&Path>) -> Option<RgbImage> {
     {
         return Some(picture.into_rgb8());
     }
-    let picture = open(file)?
-        .resize_to_fill(size.0.max(1), size.1.max(1), FilterType::Triangle)
-        .into_rgb8();
+    let picture = fill(file, size)?;
     if let Some(copy) = copy {
         // Only to save time, so it doesn't matter if it can't be kept.
         let _ = keep(&copy, &picture);
     }
     Some(picture)
+}
+
+/// Make the copy that `read` would keep, unless there is one.
+pub(crate) fn prepare(file: &Path, size: Size, kept: &Path) {
+    let Some(copy) = name(file, size).map(|name| kept.join(name)) else {
+        return;
+    };
+    if !copy.exists()
+        && let Some(picture) = fill(file, size)
+    {
+        // It can still be made when it is needed.
+        let _ = keep(&copy, &picture);
+    }
+}
+
+fn fill(file: &Path, size: Size) -> Option<RgbImage> {
+    let whole = open(file)?;
+    let cut = whole.resize_to_fill(size.0.max(1), size.1.max(1), FilterType::Triangle);
+    Some(cut.into_rgb8())
 }
 
 /// What is in the file counts, and not what its name ends with.
@@ -250,6 +267,28 @@ mod tests {
             assert_eq!(pictures.get(&red, (32, 18)).unwrap().dimensions(), (32, 18));
             assert_eq!(fs::read_dir(&kept).unwrap().count(), 1);
         }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_copy_made_ahead_is_the_one_used_and_is_made_once() {
+        let folder = folder("ahead");
+        let (red, kept) = (folder.join("red.png"), folder.join("kept"));
+        RgbImage::from_pixel(300, 100, image::Rgb([200, 0, 0]))
+            .save(&red)
+            .unwrap();
+        prepare(&folder.join("nothing.png"), (64, 36), &kept);
+        assert!(!kept.exists());
+        prepare(&red, (64, 36), &kept);
+        let copy = kept.join(name(&red, (64, 36)).unwrap());
+        // Put another in its place, to see which is used.
+        RgbImage::from_pixel(64, 36, image::Rgb([0, 0, 200]))
+            .save(&copy)
+            .unwrap();
+        prepare(&red, (64, 36), &kept);
+        let used = read(&red, (64, 36), Some(&kept)).unwrap();
+        assert!(used.get_pixel(32, 18)[2] > 190);
+        assert_eq!(fs::read_dir(&kept).unwrap().count(), 1);
         fs::remove_dir_all(&folder).unwrap();
     }
 
