@@ -96,6 +96,8 @@ pub struct Meter {
     /// From 0 to 1 when the reading is known. `None` means unavailable.
     /// A finite value outside that range is drawn at the nearer end.
     /// `NaN` and infinity count as unavailable.
+    /// The caller supplies the note: Rumble does not invent "0%" or
+    /// "Unavailable". Use words that still make sense if colour is hard to see.
     pub level: Option<f32>,
     /// How wide the meter is, in pixels. `None` fills the panel between its
     /// side margins. A width larger than the panel is cut to fit.

@@ -29,7 +29,7 @@ Checked on 27 December 2026 in this checkout, with `rustc 1.100.1`:
 
 - [x] `cargo fmt --check`
 - [x] `cargo clippy --all-targets -- -D warnings`
-- [x] `cargo test`: 40 tests passed
+- [x] `cargo test`: 42 tests passed
 
 Not verified in that check: live compositor behaviour, every Wayland desktop, or measured speed and memory use.
 
