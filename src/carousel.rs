@@ -3,7 +3,11 @@
 //! Delete removes one that allows it, after asking.
 //!
 //! The look, and how the mouse moves through them, are from Omarchy: see the README.
-use crate::{Area, Canvas, Painter, Pen, Size, paint::mix, pictures::Pictures};
+use crate::{
+    Area, Canvas, Painter, Pen, Size,
+    paint::mix,
+    pictures::{self, Pictures},
+};
 use gristle::{Color, Input, Theme};
 use image::RgbImage;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -24,7 +28,7 @@ use s::{
 use smithay_client_toolkit as s;
 use std::{
     collections::HashSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use wayland_client::{
@@ -350,11 +354,9 @@ impl Carousel {
             return Vec::new();
         }
         let grow = Self::grow((wide, high));
-        let [large, tall, slice, short, over] =
-            [LARGE.0, LARGE.1, SLICE.0, SLICE.1, OVER].map(|n| (n * grow).round());
-        let top = ((high - tall - WORDS) / 2.).round();
-        let middle = Area::new(((wide - large) / 2.).round(), top, large, tall);
-        let y = (top + (tall - short) / 2.).round();
+        let [slice, short, over] = [SLICE.0, SLICE.1, OVER].map(|n| (n * grow).round());
+        let middle = Self::large((wide, high));
+        let y = (middle.y + (middle.high - short) / 2.).round();
         let at = self.at as isize;
         let mut cards = Vec::new();
         for far in (1..=MOST).rev() {
@@ -372,6 +374,13 @@ impl Carousel {
         }
         cards.push((0, middle));
         cards
+    }
+
+    /// Where the chosen one goes.
+    fn large((wide, high): (f32, f32)) -> Area {
+        let [large, tall] = [LARGE.0, LARGE.1].map(|n| (n * Self::grow((wide, high))).round());
+        let [x, y] = [wide - large, high - tall - WORDS].map(|n| (n / 2.).round());
+        Area::new(x, y, large, tall)
     }
 
     /// Smaller than usual on a screen without the room.
@@ -415,11 +424,7 @@ impl Carousel {
             pen.outlined(0., y, room.0, 40., &words, Size::Title, theme.text);
             return;
         };
-        let real = |area: &Area| {
-            let [left, top, right, foot] =
-                [area.x, area.y, area.right(), area.foot()].map(|n| (n * scale).round() as i32);
-            (left, top, ((right - left) as u32, (foot - top) as u32))
-        };
+        let real = |area: &Area| real(area, scale);
         // The nearest ones soonest.
         let files = cards.iter().rev();
         let files = files.filter_map(|(by, _)| self.at(*by).picture.as_deref());
@@ -703,6 +708,105 @@ struct Client {
     theme: Theme,
     remove: Box<Remove>,
 }
+
+/// An area in the screen's own dots: its corner, and its size.
+fn real(area: &Area, scale: f32) -> (i32, i32, (u32, u32)) {
+    let [left, top, right, foot] =
+        [area.x, area.y, area.right(), area.foot()].map(|n| (n * scale).round() as i32);
+    (left, top, ((right - left) as u32, (foot - top) as u32))
+}
+
+/// Make the small copies that `carousel` keeps, for every screen there is, so that it has them the
+/// first time it opens. Those already in `kept` are left alone, and so are files that aren't
+/// pictures. It takes a while: use a thread or a program of its own.
+pub fn prepare(
+    pictures: impl IntoIterator<Item = PathBuf>,
+    kept: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let conn = Connection::connect_to_env()?;
+    let (globals, mut queue) = registry_queue_init::<Screens>(&conn)?;
+    let mut screens = Screens {
+        globals: RegistryState::new(&globals),
+        outputs: OutputState::new(&globals, &queue.handle()),
+    };
+    // Once to hear about the screens, and once more for their exact sizes.
+    queue.roundtrip(&mut screens)?;
+    queue.roundtrip(&mut screens)?;
+    let mut sizes: Vec<_> = screens
+        .outputs
+        .outputs()
+        .filter_map(|screen| screens.outputs.info(&screen))
+        .filter_map(|screen| {
+            let mode = screen.modes.iter().find(|mode| mode.current)?;
+            large_on(
+                mode.dimensions,
+                screen.transform,
+                screen.logical_size,
+                screen.scale_factor,
+            )
+        })
+        .collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    for file in pictures {
+        for size in &sizes {
+            pictures::prepare(&file, *size, kept);
+        }
+    }
+    Ok(())
+}
+
+/// How large the chosen picture is on a screen, in its own dots.
+fn large_on(
+    (mut wide, mut high): (i32, i32),
+    turned: Transform,
+    room: Option<(i32, i32)>,
+    whole: i32,
+) -> Option<(u32, u32)> {
+    let on_its_side = [
+        Transform::_90,
+        Transform::_270,
+        Transform::Flipped90,
+        Transform::Flipped270,
+    ];
+    if on_its_side.contains(&turned) {
+        (wide, high) = (high, wide);
+    }
+    let whole = whole.max(1);
+    let room = room.unwrap_or((wide / whole, high / whole));
+    if wide < 1 || high < 1 || room.0 < 1 || room.1 < 1 {
+        return None;
+    }
+    // Wayland counts scales in 120ths.
+    let scale = (wide as f32 / room.0 as f32 * 120.).round() / 120.;
+    let middle = Carousel::large((room.0 as f32, room.1 as f32));
+    Some(real(&middle, scale).2)
+}
+
+/// Only to ask what screens there are.
+struct Screens {
+    globals: RegistryState,
+    outputs: OutputState,
+}
+
+impl OutputHandler for Screens {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+}
+
+impl ProvidesRegistryState for Screens {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.globals
+    }
+    s::registry_handlers![OutputState];
+}
+
+s::delegate_output!(Screens);
+s::delegate_registry!(Screens);
 
 /// Show these over the desktop, starting at `chosen`, until one is picked or it is closed.
 ///
@@ -1273,6 +1377,24 @@ mod tests {
             assert!(middle.foot() + WORDS <= room.1, "{room:?}: {middle:?}");
             assert!(cards.len() > 2, "{room:?} shows none beside it");
         }
+    }
+
+    #[test]
+    fn copies_made_ahead_are_the_size_it_asks_for() {
+        let (upright, on_side) = (Transform::Normal, Transform::_90);
+        for (mode, turned, room, whole, scale) in [
+            ((1920, 1080), upright, Some((1920, 1080)), 1, 1.),
+            ((1920, 1080), upright, Some((1536, 864)), 2, 1.25),
+            ((2560, 1600), upright, Some((1600, 1000)), 2, 1.6),
+            ((2560, 1440), on_side, Some((1080, 1920)), 2, 160. / 120.),
+            ((3840, 2160), upright, None, 2, 2.),
+        ] {
+            let (wide, high) = room.unwrap_or((mode.0 / whole, mode.1 / whole));
+            let cards = some(&["a", "b", "c"]).cards((wide as f32, high as f32));
+            let asked = real(&cards.last().unwrap().1, scale).2;
+            assert_eq!(large_on(mode, turned, room, whole), Some(asked), "{mode:?}");
+        }
+        assert_eq!(large_on((0, 0), upright, None, 1), None);
     }
 
     /// Draw it with no desktop, at a few scales, to be sure that nothing is off the edge.

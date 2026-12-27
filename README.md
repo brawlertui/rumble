@@ -8,7 +8,7 @@ An interface toolkit for fast desktop apps, bars and pop-ups.
 - **Sharp at any size.** Text and icons stay crisp on every screen
 - **Mouse and keyboard.** Both work everywhere
 - **Bars and pop-ups first.** They work now, and app windows come later
-- **Pictures to choose from.** `carousel` shows them over the desktop, for themes or wallpapers
+- **Pictures to choose from.** `carousel` shows them over the desktop, for themes or wallpapers. `prepare` gets them ready ahead of time
 
 Rumble shares its controls with [Gristle](https://github.com/jupitermission/gristle), so an app can look the same in a terminal or a window.
 
