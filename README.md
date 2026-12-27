@@ -2,7 +2,7 @@
 
 A native graphical interface toolkit for Wayland desktops.
 
-**Status: just begun.** A bar, a pop-up and a picture chooser work. A window can show a compact Gristle page. Anything can still change. What comes next is in the [roadmap](ROADMAP.md).
+**Status: just begun.** A bar, a pop-up, a picture chooser and a standalone HUD runner work. A window can show a compact Gristle page. Anything can still change. What comes next is in the [roadmap](ROADMAP.md).
 
 - **Wayland.** Built for Linux desktops that use Wayland
 - **Bars and pop-ups.** A bar can sit on each screen, with a pop-up panel
