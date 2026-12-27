@@ -1,41 +1,79 @@
 # Roadmap
 
-The one plan for Rumble. A box is ticked when the thing works, or the decision is made.
+The one plan for Rumble. A decision, a piece of code, and a check are recorded separately.
 
-## Decided
+## Architectural decisions
 
 - [x] Written in Rust, for Linux desktops that use Wayland
-- [x] Shares its controls and themes with [Gristle](https://github.com/jupitermission/gristle)
-- [x] Panels are laid out freely, so they aren't held to a grid of letters
+- [x] Panels are laid out in pixels, not held to a grid of letters
+- [x] Ordinary native windows are a foundational milestone
+- [x] Bars, pop-ups and the carousel stay
+- [x] Showing a Gristle page remains an optional path
+- [ ] A Rumble app can be built without Gristle
 
-## Version 0.1: A bar and a pop-up
+## Implemented functionality
 
-- [x] A bar on every screen, which comes back when a screen is unplugged or sleeps
-- [x] A pop-up that closes with Esc or a click outside, then returns you to what you were doing
-- [x] Mouse and keyboard, including held-down keys
-- [ ] Sharp text and icons at any screen size, checked at 100%, 125%, 150% and 200%
-- [x] Panels with three sizes of text, sliders and small charts
-- [x] A calendar, by the month
-- [x] Panels that scroll when the screen is too short for them
-- [x] Backgrounds that can let a little of the desktop through, while words stay solid
-- [ ] Themes that change while it's running
-- [ ] Every part is checked against a saved picture of itself
-- [ ] Uses a released version of Gristle
+- [x] A bar on each screen, restored when a screen is unplugged or sleeps
+- [x] A pop-up that closes with Esc or a click outside
+- [x] Pixel panels with text, sliders, charts and a calendar
+- [x] A picture chooser over the desktop, and `prepare` for picture copies
+- [x] A window that shows a compact Gristle page
+- [x] Current dependency on Gristle, including when Gristle's terminal feature is off
 
-## Version 0.2: Everything a desktop shell needs
+Not implemented yet: a Rumble window whose layout does not go through Gristle's page model, and a Rumble build that does not depend on Gristle.
+
+## Verified behaviour
+
+Checked on 27 December 2026 in this checkout, with `rustc 1.100.1`:
+
+- [x] `cargo fmt --check`
+- [x] `cargo clippy --all-targets -- -D warnings`
+- [x] `cargo test`: 32 tests passed
+
+Not verified in that check: live compositor behaviour, every Wayland desktop, or measured speed and memory use.
+
+## Version 0.1: Bars, pop-ups and pictures
+
+Existing work, kept while windows are built.
+
+- [ ] Text and icon drawing checked at 100%, 125%, 150% and 200% in live use
+- [ ] Themes that change while a surface is running
+- [ ] Saved-picture checks where they help
+
+## Version 0.2: Ordinary native windows
+
+- [ ] A window whose layout is Rumble's own, not a terminal grid and not only a Gristle page
+- [ ] Windows that move and resize
+- [ ] Keyboard focus, text entry and resizing
+- [ ] Text entry for more than ASCII, including Japanese, once that is checked
+- [ ] Copy and paste
+- [ ] A guide that takes a newcomer from nothing to a running app
+- [ ] The current Gristle-page window still works, as an optional path
+- [ ] A Rumble app can be built without Gristle
+
+## Version 0.3: Graphical HUD surfaces
+
+A small overlay or fallback window for a short glance. The app supplies the figures. Rumble does not collect system data.
+
+- [ ] A sample panel with made-up figures: time, battery, processor, memory and connection
+- [ ] Open, update, dismiss, and leave the previous window as it was
+- [ ] A normal window when the desktop cannot show an overlay
+- [ ] No extra work while the panel is closed
+
+## Version 0.4: More shell pieces
 
 - [ ] Notifications, and volume and brightness pop-ups
 - [ ] Menus, and icons from other apps
-- [ ] Works with a screen reader
+- [ ] Screen reader support
+- [ ] Drag and drop
 
-## Version 0.3: App windows
+## Later
 
-- [ ] Ordinary windows that move and resize
-- [ ] Typing in any language, including Japanese
-- [ ] Copy, paste, and drag and drop
-- [ ] A guide that takes a newcomer from nothing to a running app
+- [ ] A released Gristle, if the optional page path still needs it
+- [ ] Other platforms, only after Wayland work is solid
 
 ## Not planned
 
 - Web pages inside apps
-- Windows and macOS versions, until 0.3 is solid
+- Collecting operating-system metrics inside Rumble
+- Windows and macOS versions, until ordinary windows are solid
