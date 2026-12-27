@@ -30,10 +30,10 @@ Checked on 27 December 2026 in this checkout, with `rustc 1.100.1`:
 
 - [x] `cargo fmt --check`
 - [x] `cargo clippy --all-targets -- -D warnings`
-- [x] `cargo test`: 48 tests passed
+- [x] `cargo test`: 53 tests passed
 - [x] `cargo build --examples`
 - [x] HUD panel drawing at 100%, 125%, 150% and 200%
-- [x] Live Hyprland 0.57.2 checks for the HUD overlay, top-right placement, Escape, click-outside, updates, unavailable readings, and the ordinary-window fallback
+- [x] Live Hyprland 0.57.2 checks for the HUD overlay, top-right placement clear of the bar, hover, inside click, Escape, click-outside, updates, unavailable readings, and the ordinary-window fallback
 
 Not verified: Niri, GNOME, a desktop without layer shell, more than one monitor, or measured speed and memory use.
 

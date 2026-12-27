@@ -28,7 +28,7 @@ The app implements `HudApp`: `panel` returns what to draw, `tick` says how long 
 - `Surface::Overlay` asks for the overlay, and fails if layer shell is missing
 - `Surface::Window` forces an ordinary `xdg_toplevel` window
 - `Place::Centre` and `Place::TopRight` apply to the overlay. Top-right uses `margin`. Centre leaves the margin unused, because an unanchored layer is centred
-- An overlay does not reserve desktop space
+- An overlay does not reserve desktop space, and sits clear of existing bars and other reserved areas
 
 Escape dismisses the HUD. An overlay also dismisses on a click outside, where a backdrop can be shown, and when it loses the keyboard. An ordinary window dismisses when it is closed. The runner then returns. There is no daemon and no work while it is closed.
 

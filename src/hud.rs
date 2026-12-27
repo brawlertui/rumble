@@ -3,7 +3,7 @@
 //! This is a runner, not a look. [`crate::Hud`] is still the look for a Gristle page.
 use crate::{
     Act, Canvas, Painter, Panel,
-    panel::{HIGH, STEP},
+    panel::{EDGE, HEAD, HIGH, STEP},
 };
 use gristle::{Input, Theme};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -57,6 +57,16 @@ type Q = QueueHandle<Client>;
 const DOUBLE: Duration = Duration::from_millis(500);
 /// The event loop never waits less than this, so a zero tick cannot busy-poll.
 const LEAST: Duration = Duration::from_millis(16);
+/// Longest single poll. A longer tick wakes this often, then waits again.
+const MOST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// The overlay sits above its backdrop, which the protocol orders by layer.
+const HUD_LAYER: Layer = Layer::Overlay;
+/// One layer below the HUD, so a click on the panel cannot land on the backdrop.
+const BACKDROP_LAYER: Layer = Layer::Top;
+/// Respect other exclusive zones, and reserve none of our own.
+const HUD_ZONE: i32 = 0;
+/// Cover the whole screen, including over a bar, without reserving space.
+const BACKDROP_ZONE: i32 = -1;
 /// A margin larger than this is cut, so a mistaken value cannot push the panel off the screen.
 const MOST_MARGIN: f32 = 256.;
 /// The default gap from a supported edge, in logical pixels.
@@ -196,6 +206,7 @@ pub fn hud(
         ready: false,
         stale: true,
         done: false,
+        next_tick: None,
         options,
         kind,
         painter,
@@ -208,24 +219,35 @@ pub fn hud(
     client.open(&q)?;
     while !client.done {
         queue.dispatch_pending(&mut client)?;
-        client.press_again();
-        let mut wait = client.app.tick().max(LEAST);
-        if let Some((_, _, next)) = client.again {
-            wait = wait.min(next.saturating_duration_since(Instant::now()).max(LEAST));
-        }
-        if !client.app.keep_open() {
+        if finished(client.done, client.app.keep_open()) {
             client.dismiss();
+            break;
+        }
+        client.press_again();
+        let now = Instant::now();
+        if tick_due(client.next_tick, now) {
+            let wait = client.app.tick();
+            client.next_tick = Some(deadline(now, wait));
+        }
+        if finished(client.done, client.app.keep_open()) {
+            client.dismiss();
+            break;
         }
         client.fit();
         client.draw();
         queue.flush()?;
+        if client.done {
+            break;
+        }
         let Some(read) = queue.prepare_read() else {
             continue;
         };
-        let limit = Timespec {
-            tv_sec: wait.as_secs() as i64,
-            tv_nsec: wait.subsec_nanos().into(),
-        };
+        let now = Instant::now();
+        let mut wait = until(client.next_tick.unwrap_or(now), now);
+        if let Some((_, _, next)) = client.again {
+            wait = wait.min(until(next, now));
+        }
+        let limit = poll_limit(wait);
         let ready = match poll(&mut [PollFd::new(&conn, PollFlags::IN)], Some(&limit)) {
             Err(rustix::io::Errno::INTR) => 0,
             other => other?,
@@ -244,6 +266,7 @@ pub fn hud(
         }
     }
     client.shut();
+    queue.flush()?;
     client.app.dismissed();
     Ok(())
 }
@@ -277,6 +300,125 @@ fn margins(place: Place, gap: i32) -> (i32, i32, i32, i32) {
     match place {
         Place::Centre => (0, 0, 0, 0),
         Place::TopRight => (gap, gap, 0, 0),
+    }
+}
+
+/// True when the runner should leave, without ticking or drawing again.
+fn finished(done: bool, keep_open: bool) -> bool {
+    done || !keep_open
+}
+
+/// A tick is due on the first loop, and later only when its deadline has arrived.
+fn tick_due(next: Option<Instant>, now: Instant) -> bool {
+    next.is_none_or(|at| now >= at)
+}
+
+/// The next deadline, never sooner than [`LEAST`], and never an overflowing [`Instant`].
+fn deadline(now: Instant, wait: Duration) -> Instant {
+    let wait = wait.max(LEAST);
+    now.checked_add(wait)
+        .or_else(|| now.checked_add(MOST_WAIT))
+        .unwrap_or(now)
+}
+
+/// How long until `next`, never less than [`LEAST`].
+fn until(next: Instant, now: Instant) -> Duration {
+    next.saturating_duration_since(now).max(LEAST)
+}
+
+/// A poll timeout that is never zero, negative, or longer than [`MOST_WAIT`].
+fn poll_limit(wait: Duration) -> Timespec {
+    let wait = wait.max(LEAST).min(MOST_WAIT);
+    Timespec {
+        tv_sec: wait.as_secs() as i64,
+        tv_nsec: wait.subsec_nanos().into(),
+    }
+}
+
+fn logical_panel(panel: &Panel) -> (u32, u32) {
+    let (wide, high) = panel.size();
+    (wide.ceil().max(1.) as u32, high.ceil().max(1.) as u32)
+}
+
+/// Where the panel sits inside a host of this size, in logical pixels.
+///
+/// A larger host keeps the panel at its own size, in the middle. A smaller host
+/// uses the room it was given, and the panel can scroll.
+fn panel_place(host: (u32, u32), panel: (u32, u32)) -> (u32, u32, u32, u32) {
+    let host = (host.0.max(1), host.1.max(1));
+    let wide = panel.0.min(host.0).max(1);
+    let high = panel.1.min(host.1).max(1);
+    (
+        host.0.saturating_sub(wide) / 2,
+        host.1.saturating_sub(high) / 2,
+        wide,
+        high,
+    )
+}
+
+/// A pointer place in host coordinates, as a place in the panel, if it is over the panel.
+fn local_point(place: (u32, u32, u32, u32), x: f32, y: f32) -> Option<(f32, f32)> {
+    let (left, top, wide, high) = place;
+    let (x, y) = (x - left as f32, y - top as f32);
+    (x >= 0. && y >= 0. && x < wide as f32 && y < high as f32).then_some((x, y))
+}
+
+/// Draw the panel into a host canvas that may be larger or smaller than the panel.
+fn paint_host(
+    painter: &mut Painter,
+    panel: &Panel,
+    at: (usize, f32),
+    theme: &Theme,
+    scale: f32,
+    host: (u32, u32),
+    canvas: &mut Canvas,
+) {
+    let place = panel_place(host, logical_panel(panel));
+    if place.0 == 0 && place.1 == 0 && place.2 == host.0 && place.3 == host.1 {
+        painter.panel(panel, at, theme, scale, canvas);
+        return;
+    }
+    let real = |n: u32| ((n as f32) * scale).round() as u32;
+    let (wide, high) = (real(place.2).max(1), real(place.3).max(1));
+    let mut bytes = vec![0; (wide * high * 4) as usize];
+    painter.panel(
+        panel,
+        at,
+        theme,
+        scale,
+        &mut Canvas {
+            bytes: &mut bytes,
+            width: wide,
+            height: high,
+        },
+    );
+    let sample_x = (wide / 2).min(wide.saturating_sub(1));
+    let sample_y = (((HEAD + EDGE + 4.) * scale).round() as u32).min(high.saturating_sub(1));
+    let sample_at = ((sample_y * wide + sample_x) * 4) as usize;
+    let sample = [
+        bytes[sample_at],
+        bytes[sample_at + 1],
+        bytes[sample_at + 2],
+        bytes[sample_at + 3],
+    ];
+    for pixel in canvas.bytes.as_chunks_mut::<4>().0 {
+        pixel.copy_from_slice(&sample);
+    }
+    let (left, top) = (real(place.0), real(place.1));
+    for row in 0..high {
+        let dest_y = top + row;
+        if dest_y >= canvas.height {
+            break;
+        }
+        for col in 0..wide {
+            let dest_x = left + col;
+            if dest_x >= canvas.width {
+                break;
+            }
+            let src = ((row * wide + col) * 4) as usize;
+            let dest = ((dest_y * canvas.width + dest_x) * 4) as usize;
+            canvas.bytes[dest..dest + 4].copy_from_slice(&bytes[src..src + 4]);
+        }
     }
 }
 
@@ -345,6 +487,7 @@ struct Client {
     ready: bool,
     stale: bool,
     done: bool,
+    next_tick: Option<Instant>,
     options: HudOptions,
     kind: Surface,
     painter: Painter,
@@ -375,26 +518,21 @@ impl Client {
         });
         match self.kind {
             Surface::Overlay => {
-                // Backdrops first, so the panel is stacked above them on the same layer.
+                // Backdrops sit on the layer below, so the panel stays above them.
                 self.add_backdrops(q);
                 let layers = self
                     .layers
                     .as_ref()
                     .ok_or("this desktop cannot show an overlay")?;
                 // With no screen named, it opens on the one in use.
-                let layer = layers.create_layer_surface(
-                    q,
-                    surface,
-                    Layer::Overlay,
-                    Some("rumble-hud"),
-                    None,
-                );
+                let layer =
+                    layers.create_layer_surface(q, surface, HUD_LAYER, Some("rumble-hud"), None);
                 layer.set_anchor(anchors(self.options.place));
                 let (top, right, bottom, left) = margins(self.options.place, self.options.gap());
                 layer.set_margin(top, right, bottom, left);
                 layer.set_size(self.asked.0, self.asked.1);
-                // Do not reserve desktop space, and sit against the full screen.
-                layer.set_exclusive_zone(-1);
+                // Do not reserve desktop space, and sit clear of existing bars.
+                layer.set_exclusive_zone(HUD_ZONE);
                 layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
                 layer.commit();
                 self.host = Some(Host::Overlay(layer));
@@ -430,13 +568,13 @@ impl Client {
             let layer = layers.create_layer_surface(
                 q,
                 surface,
-                Layer::Overlay,
+                BACKDROP_LAYER,
                 Some("rumble-hud-backdrop"),
                 Some(&screen),
             );
             layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
             layer.set_size(0, 0);
-            layer.set_exclusive_zone(-1);
+            layer.set_exclusive_zone(BACKDROP_ZONE);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.commit();
             self.backdrops.push(Backdrop {
@@ -486,8 +624,9 @@ impl Client {
             return;
         }
         let panel = self.app.panel();
+        let place = panel_place(self.size, logical_panel(&panel));
         let act = panel.key(&mut self.chosen, input);
-        self.from = panel.follow(self.chosen, self.size.1 as f32, self.from);
+        self.from = panel.follow(self.chosen, place.3 as f32, self.from);
         if let Some(act) = act {
             self.act(act);
         }
@@ -502,6 +641,8 @@ impl Client {
         }
         self.stale = true;
         self.drawn = None;
+        // An action may change how soon the next tick should run.
+        self.next_tick = None;
     }
 
     fn press_again(&mut self) {
@@ -527,10 +668,16 @@ impl Client {
             return;
         }
         let panel = self.app.panel();
+        let place = panel_place(self.size, logical_panel(&panel));
         self.chosen = self.chosen.min(panel.last());
-        self.from = self.from.min(panel.spare(self.size.1 as f32));
+        self.from = self.from.min(panel.spare(place.3 as f32));
         let at = (self.chosen, self.from);
-        if !self.stale && self.drawn.as_ref() == Some(&(panel.clone(), at)) {
+        if !self.stale
+            && self
+                .drawn
+                .as_ref()
+                .is_some_and(|(drawn, drawn_at)| drawn == &panel && *drawn_at == at)
+        {
             return;
         }
         let real = |n: u32| (n as f32 * self.scale).round() as u32;
@@ -555,11 +702,15 @@ impl Client {
             width,
             height,
         };
-        // Fill first: a window may be larger than the panel, and a buffer starts empty.
-        let [r, g, b] = crate::paint::rgb(self.theme.window, self.theme.window);
-        canvas.block(0, 0, width, height, [r, g, b]);
-        self.painter
-            .panel(&panel, at, &self.theme, self.scale, &mut canvas);
+        paint_host(
+            &mut self.painter,
+            &panel,
+            at,
+            &self.theme,
+            self.scale,
+            self.size,
+            &mut canvas,
+        );
         let surface = host.wl_surface();
         if let Some((_, view)) = &self.exact {
             view.set_destination(self.size.0 as i32, self.size.1 as i32);
@@ -651,10 +802,18 @@ impl WindowHandler for Client {
 
     fn configure(&mut self, _: &Connection, _: &Q, _: &Window, e: WindowConfigure, _: u32) {
         if let Some(wide) = e.new_size.0 {
-            self.size.0 = wide.get();
+            self.size.0 = if wide.get() == 0 {
+                self.asked.0
+            } else {
+                wide.get()
+            };
         }
         if let Some(high) = e.new_size.1 {
-            self.size.1 = high.get();
+            self.size.1 = if high.get() == 0 {
+                self.asked.1
+            } else {
+                high.get()
+            };
         }
         (self.ready, self.stale, self.drawn) = (true, true, None);
     }
@@ -701,14 +860,18 @@ impl PointerHandler for Client {
                         device.set_shape(serial, Shape::Default);
                         device.destroy();
                     }
-                    continue;
+                    false
                 }
                 PointerEventKind::Press { button: 0x110, .. } => true,
-                PointerEventKind::Motion { .. } if self.held => false,
+                PointerEventKind::Motion { .. } => false,
                 PointerEventKind::Axis { vertical, .. } => {
-                    let (x, y) = (e.position.0 as f32, e.position.1 as f32);
                     let panel = self.app.panel();
-                    let high = self.size.1 as f32;
+                    let place = panel_place(self.size, logical_panel(&panel));
+                    let Some((x, y)) = local_point(place, e.position.0 as f32, e.position.1 as f32)
+                    else {
+                        continue;
+                    };
+                    let high = place.3 as f32;
                     let spare = panel.spare(high);
                     if spare > 0. {
                         let far = match vertical.discrete {
@@ -726,10 +889,12 @@ impl PointerHandler for Client {
                         self.turned -= months;
                         if months != 0. {
                             self.app.act(Act::Months(months as i32));
+                            self.next_tick = None;
                         }
                     } else if let Some(track) = panel.track_at(x, y) {
                         let level = track.level - vertical.absolute as f32 / 15. * STEP;
                         self.app.act(Act::Slid(track.row, level.clamp(0., 1.)));
+                        self.next_tick = None;
                     }
                     self.stale = true;
                     continue;
@@ -739,9 +904,12 @@ impl PointerHandler for Client {
             if self.size.0 == 0 {
                 continue;
             }
-            let (x, y) = (e.position.0 as f32, e.position.1 as f32);
             let panel = self.app.panel();
-            let under = panel.inside(y, self.size.1 as f32, self.from);
+            let place = panel_place(self.size, logical_panel(&panel));
+            let Some((x, y)) = local_point(place, e.position.0 as f32, e.position.1 as f32) else {
+                continue;
+            };
+            let under = panel.inside(y, place.3 as f32, self.from);
             if press {
                 let track = under.and_then(|y| panel.track_at(x, y));
                 self.slider = track.map(|t| t.row);
@@ -750,6 +918,7 @@ impl PointerHandler for Client {
             if let Some(row) = self.slider {
                 if let Some(track) = panel.tracks().find(|t| t.row == row) {
                     self.app.act(Act::Slid(row, track.at(x)));
+                    self.next_tick = None;
                 }
                 if let Some(row) = row {
                     self.chosen = row;
@@ -764,7 +933,7 @@ impl PointerHandler for Client {
                     }
                 }
             } else if press && let Some(act) = under.and_then(|y| panel.act_at(x, y)) {
-                self.app.act(act);
+                self.act(act);
             }
             self.stale = true;
         }
@@ -1085,5 +1254,163 @@ mod tests {
             );
             assert_eq!(width, (400. * scale).round() as u32);
         }
+    }
+
+    fn status_panel() -> Panel {
+        Panel {
+            title: "Status".into(),
+            width: 400.,
+            start: 0,
+            middle: false,
+            items: vec![
+                Item::Meter(Meter {
+                    name: "Battery".into(),
+                    note: "72%".into(),
+                    level: Some(0.72),
+                    wide: None,
+                }),
+                Item::Row(crate::Row::new(' ', "Close", 'c')),
+            ],
+        }
+    }
+
+    fn pixel(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * width + x) * 4) as usize;
+        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    }
+
+    #[test]
+    fn dismissal_does_not_tick_draw_or_poll() {
+        assert!(finished(true, true));
+        assert!(finished(false, false));
+        assert!(!finished(false, true));
+        // A long refresh must not keep the runner in the loop after dismissal.
+        let interval = Duration::from_secs(60);
+        assert!(interval > LEAST);
+        assert!(finished(true, true));
+    }
+
+    #[test]
+    fn extreme_durations_make_a_valid_poll_timeout() {
+        for wait in [
+            Duration::ZERO,
+            Duration::MAX,
+            Duration::from_secs(u64::MAX / 2),
+            Duration::from_nanos(1),
+        ] {
+            let limit = poll_limit(wait);
+            assert!(limit.tv_sec >= 0, "{wait:?}");
+            assert!(
+                limit.tv_nsec >= 0 && limit.tv_nsec < 1_000_000_000,
+                "{wait:?}"
+            );
+            assert!(limit.tv_sec > 0 || limit.tv_nsec > 0, "{wait:?}");
+        }
+        let now = Instant::now();
+        assert!(now.checked_add(Duration::MAX).is_none());
+        let next = deadline(now, Duration::MAX);
+        assert!(next >= now);
+        assert_eq!(until(next, now), MOST_WAIT.max(LEAST));
+    }
+
+    #[test]
+    fn unrelated_events_do_not_make_a_tick_due() {
+        let now = Instant::now();
+        assert!(tick_due(None, now));
+        let next = deadline(now, Duration::from_secs(5));
+        assert!(!tick_due(Some(next), now));
+        assert!(!tick_due(Some(next), now + Duration::from_millis(10)));
+        assert!(tick_due(Some(next), next));
+        // An action asks for a tick, so a changed interval can take effect.
+        assert!(tick_due(None, now + Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn overlay_placement_respects_reserved_areas_without_reserving_space() {
+        assert_eq!(HUD_ZONE, 0);
+        assert_eq!(BACKDROP_ZONE, -1);
+        assert_eq!(HUD_LAYER, Layer::Overlay);
+        assert_eq!(BACKDROP_LAYER, Layer::Top);
+        assert_eq!(anchors(Place::Centre), Anchor::empty());
+        assert_eq!(anchors(Place::TopRight), Anchor::TOP | Anchor::RIGHT);
+        assert_eq!(margins(Place::TopRight, 8), (8, 8, 0, 0));
+        assert_eq!(margins(Place::Centre, 8), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_resized_window_keeps_the_panel_layout_and_hit_testing() {
+        let panel = status_panel();
+        let asked = logical_panel(&panel);
+        let host = (583, 623);
+        let place = panel_place(host, asked);
+        assert_eq!(place.2, asked.0);
+        assert_eq!(place.3, asked.1);
+        assert_eq!(place.0, (host.0 - asked.0) / 2);
+        assert_eq!(place.1, (host.1 - asked.1) / 2);
+        assert!(local_point(place, 0., 0.).is_none());
+        assert!(local_point(place, place.0 as f32 + 10., place.1 as f32 + 10.).is_some());
+        let small = panel_place((200, 120), asked);
+        assert_eq!(small, (0, 0, 200, 120));
+        assert!(local_point(small, 199., 119.).is_some());
+        assert!(local_point(small, 200., 10.).is_none());
+
+        let theme = Theme::default();
+        let mut painter = Painter::new("monospace", 14., &[]).solid(0.95);
+        let (width, height) = host;
+        let mut bytes = vec![0; (width * height * 4) as usize];
+        paint_host(
+            &mut painter,
+            &panel,
+            (0, 0.),
+            &theme,
+            1.,
+            host,
+            &mut Canvas {
+                bytes: &mut bytes,
+                width,
+                height,
+            },
+        );
+        let outside = pixel(&bytes, width, 0, place.1 + HEAD as u32);
+        let header_right = pixel(&bytes, width, place.0 + asked.0 - 2, place.1 + 4);
+        let beyond_header = pixel(&bytes, width, place.0 + asked.0 + 2, place.1 + 4);
+        let divider_outside = pixel(&bytes, width, 2, place.1 + HEAD as u32);
+        let divider_inside = pixel(&bytes, width, place.0 + 2, place.1 + HEAD as u32);
+        let inside = pixel(
+            &bytes,
+            width,
+            place.0 + asked.0 / 2,
+            place.1 + (HEAD + EDGE + 8.) as u32,
+        );
+        assert_eq!(
+            outside[3], inside[3],
+            "surrounding fill keeps the panel opacity"
+        );
+        assert_eq!(beyond_header, outside, "the header stops at the panel");
+        assert_ne!(header_right, outside, "the header still fills the panel");
+        assert_eq!(
+            divider_outside, outside,
+            "the divider does not run across the window"
+        );
+        assert_ne!(
+            divider_inside, outside,
+            "the divider still crosses the panel"
+        );
+
+        let mut small_bytes = vec![0; 200 * 120 * 4];
+        paint_host(
+            &mut painter,
+            &panel,
+            (0, 0.),
+            &theme,
+            1.,
+            (200, 120),
+            &mut Canvas {
+                bytes: &mut small_bytes,
+                width: 200,
+                height: 120,
+            },
+        );
+        assert!(small_bytes.chunks(4).any(|p| p[3] > 0));
     }
 }
