@@ -16,6 +16,24 @@ Ordinary native windows, with Rumble's own layout, remain a core milestone. The 
 
 A panel meter is a thin bar that cannot be moved. `Meter.level` is `Option<f32>`: `Some` is a reading from 0 to 1, and `None` means the reading is unavailable. Zero is a known empty reading, drawn as a solid empty track. An unavailable reading is drawn as a broken track. The caller must put the reading or status in `Meter.note`, such as `0%` or `Unavailable`; Rumble does not invent that text. When space is limited, the note is kept in preference to the name. `Meter.wide` sets the meter width in pixels; leave it out to fill the panel. A meter that sits over a calendar uses `MONTH_GRID`. This is a public API change from the earlier `level: f32` field.
 
+## A HUD of your own
+
+`rumble::hud` shows one panel until it is dismissed. It does not need a bar, and it does not collect system data: the app supplies the figures. `rumble::Hud` is still the look for a Gristle page, not this runner.
+
+The app implements `HudApp`: `panel` returns what to draw, `tick` says how long to wait before looking again, `act` receives keys and clicks, and `keep_open` can dismiss from the app. The panel's `width` is the content width. The runner does not pick a width of its own.
+
+`HudOptions` chooses the surface and, where the desktop can place it, the position:
+
+- `Surface::Auto` uses a Wayland layer-shell overlay when the compositor offers one, and an ordinary window otherwise
+- `Surface::Overlay` asks for the overlay, and fails if layer shell is missing
+- `Surface::Window` forces an ordinary `xdg_toplevel` window
+- `Place::Centre` and `Place::TopRight` apply to the overlay. Top-right uses `margin`. Centre leaves the margin unused, because an unanchored layer is centred
+- An overlay does not reserve desktop space
+
+Escape dismisses the HUD. An overlay also dismisses on a click outside, where a backdrop can be shown, and when it loses the keyboard. An ordinary window dismisses when it is closed. The runner then returns. There is no daemon and no work while it is closed.
+
+Wayland does not let a client put keyboard focus back on the previous window, promise click-outside dismissal on every compositor, or place an ordinary window at an exact spot. A tiling compositor may also resize that window. Those limits stay.
+
 ## Try it
 
 It needs Rust, the JetBrains Mono font, and a Wayland desktop. Bars need a compositor that allows them, such as Niri, Hyprland or KDE. GNOME does not allow those bars.
@@ -33,6 +51,16 @@ A compact Gristle page in a window:
 ```
 cargo run --example sound
 ```
+
+A standalone HUD with made-up figures:
+
+```
+cargo run --example hud
+cargo run --example hud -- --top-right
+cargo run --example hud -- --window
+```
+
+Esc closes it.
 
 ## Thanks
 

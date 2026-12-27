@@ -4,6 +4,7 @@ extern crate self as rumble;
 
 mod carousel;
 mod desktop;
+mod hud;
 mod look;
 mod paint;
 mod panel;
@@ -12,6 +13,7 @@ mod typing;
 mod window;
 pub use carousel::{Choice, carousel, prepare};
 pub use desktop::run;
+pub use hud::{HudApp, HudOptions, Place, Surface, hud};
 pub use look::{Area, Hud, Look, Pen, Plain};
 pub use paint::{Canvas, Cells, Painter, icon};
 pub use panel::{
