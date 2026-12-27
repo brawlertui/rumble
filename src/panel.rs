@@ -85,12 +85,34 @@ pub struct Bar {
 }
 
 /// A thin bar showing how much of something has gone, which can't be moved.
+///
+/// `level` used to be a plain `f32` from 0 to 1. It is now optional, so a
+/// missing reading can stay missing. `wide` is new: leave it out to fill the
+/// panel, or set it when a meter must match something else, such as a month.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Meter {
     pub name: String,
     pub note: String,
-    /// From 0 to 1.
-    pub level: f32,
+    /// From 0 to 1 when the reading is known. `None` means unavailable.
+    /// A finite value outside that range is drawn at the nearer end.
+    /// `NaN` and infinity count as unavailable.
+    /// The caller supplies the note: Rumble does not invent "0%" or
+    /// "Unavailable". Use words that still make sense if colour is hard to see.
+    pub level: Option<f32>,
+    /// How wide the meter is, in pixels. `None` fills the panel between its
+    /// side margins. A width larger than the panel is cut to fit.
+    /// A month-aligned meter uses [`MONTH_GRID`].
+    pub wide: Option<f32>,
+}
+
+impl Meter {
+    /// Known fill from 0 to 1, or none if the reading is unavailable or not a
+    /// finite number. Zero is a known empty reading, not unavailable.
+    pub fn fill(&self) -> Option<f32> {
+        self.level
+            .filter(|n| n.is_finite())
+            .map(|n| n.clamp(0., 1.))
+    }
 }
 
 /// One month as a grid of days, with arrows under it that turn to another.
@@ -209,6 +231,8 @@ pub(crate) const DAY: (f32, f32) = (52., 34.);
 /// Between one day and the next, across and down.
 pub(crate) const APART: (f32, f32) = (2., 3.);
 pub(crate) const GRID: f32 = NUMBER + GUTTER + DAY.0 * 7. + APART.0 * 6.;
+/// How wide a month is, including week numbers. A meter over a calendar uses this.
+pub const MONTH_GRID: f32 = GRID;
 /// How far down the names of the days start, and then the days.
 pub(crate) const NAMES: f32 = 18.;
 pub(crate) const DAYS: f32 = NAMES + 19.;
@@ -257,6 +281,20 @@ impl Panel {
     /// The left of a month, which is as wide as what goes with it.
     pub(crate) fn grid(&self) -> f32 {
         (self.width - GRID) / 2.
+    }
+
+    /// Left and width of a meter, kept inside the panel.
+    pub(crate) fn meter_span(&self, meter: &Meter) -> (f32, f32) {
+        let panel = self.width.max(0.);
+        let content = (panel - SIDE * 2.).max(0.);
+        let asked = meter.wide.filter(|wide| wide.is_finite() && *wide > 0.);
+        let wide = asked.unwrap_or(content).min(panel);
+        let left = if asked.is_some() {
+            ((panel - wide) / 2.).max(0.)
+        } else {
+            SIDE.min(panel)
+        };
+        (left, wide.min((panel - left).max(0.)))
     }
 
     /// Where the arrows that turn a month start. Each is wider than what is drawn in it, so they
@@ -686,5 +724,74 @@ mod tests {
             assert_eq!(p.row_at(middle, t.y), t.row);
             assert_eq!(p.track_at(middle, t.y + 20.), None);
         }
+    }
+
+    fn meter(level: Option<f32>, wide: Option<f32>) -> Meter {
+        Meter {
+            name: "Year".into(),
+            note: "40%".into(),
+            level,
+            wide,
+        }
+    }
+
+    fn with_meter(width: f32, meter: Meter) -> Panel {
+        Panel {
+            title: "Status".into(),
+            width,
+            items: vec![Item::Meter(meter)],
+            start: 0,
+            middle: false,
+        }
+    }
+
+    #[test]
+    fn a_meter_fills_a_narrow_or_wide_panel() {
+        for width in [200., 360., 800.] {
+            let panel = with_meter(width, meter(Some(0.4), None));
+            let (left, wide) = panel.meter_span(&meter(Some(0.4), None));
+            assert_eq!(left, SIDE, "narrow or wide, the meter starts inside");
+            assert_eq!(wide, width - SIDE * 2.);
+            assert!(left >= 0. && left + wide <= width);
+            assert_eq!(panel.size().0, width);
+        }
+    }
+
+    #[test]
+    fn a_calendar_meter_still_lines_up_with_the_month() {
+        let panel = Panel {
+            width: 560.,
+            items: vec![Item::Meter(meter(Some(0.4), Some(MONTH_GRID)))],
+            ..with_meter(560., meter(Some(0.4), Some(MONTH_GRID)))
+        };
+        assert_eq!(
+            panel.meter_span(&meter(Some(0.4), Some(MONTH_GRID))),
+            (panel.grid(), MONTH_GRID)
+        );
+        assert!(panel.grid() >= 0. && panel.grid() + MONTH_GRID <= panel.width);
+    }
+
+    #[test]
+    fn a_meter_stays_inside_when_its_width_is_wrong() {
+        let panel = with_meter(240., meter(Some(0.5), Some(900.)));
+        let (left, wide) = panel.meter_span(&meter(Some(0.5), Some(900.)));
+        assert_eq!((left, wide), (0., 240.));
+
+        for wide in [Some(f32::NAN), Some(f32::INFINITY), Some(0.), Some(-20.)] {
+            let (left, span) = panel.meter_span(&meter(Some(0.5), wide));
+            assert_eq!((left, span), (SIDE, 240. - SIDE * 2.), "{wide:?}");
+        }
+    }
+
+    #[test]
+    fn zero_is_not_the_same_as_unavailable() {
+        assert_eq!(meter(Some(0.), None).fill(), Some(0.));
+        assert_eq!(meter(None, None).fill(), None);
+        assert_eq!(meter(Some(f32::NAN), None).fill(), None);
+        assert_eq!(meter(Some(f32::INFINITY), None).fill(), None);
+        assert_eq!(meter(Some(f32::NEG_INFINITY), None).fill(), None);
+        assert_eq!(meter(Some(-0.4), None).fill(), Some(0.));
+        assert_eq!(meter(Some(1.7), None).fill(), Some(1.));
+        assert_eq!(meter(Some(0.25), None).fill(), Some(0.25));
     }
 }
