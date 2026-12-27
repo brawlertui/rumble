@@ -13,9 +13,9 @@ use std::{
     thread,
 };
 
-/// A copy is kept of a picture with this many times the dots that are needed. A smaller one is as
-/// quick to read as its copy would be.
-const LARGE: u32 = 4;
+/// A copy is kept of a picture with more dots than this, about as many as a 1920 by 1080 screen. A
+/// smaller one is quick to read as it is, whatever size it is needed at.
+const LARGE: u64 = 2_100_000;
 
 /// How many files are read at once. Each can need a hundred megabytes while it is.
 const READERS: usize = 2;
@@ -173,15 +173,15 @@ fn read(file: &Path, size: Size, kept: Option<&Path>) -> Option<RgbImage> {
     }
     let whole = open(file)?.into_rgb8();
     let picture = cut(&whole, size);
-    if let Some(copy) = copy.filter(|_| large(whole.dimensions(), size)) {
+    if let Some(copy) = copy.filter(|_| large(whole.dimensions())) {
         // Only to save time, so it doesn't matter if it can't be kept.
         let _ = keep(&copy, &picture);
     }
     Some(picture)
 }
 
-fn large(whole: Size, size: Size) -> bool {
-    whole.0 * whole.1 >= LARGE * size.0 * size.1
+fn large(whole: Size) -> bool {
+    u64::from(whole.0) * u64::from(whole.1) > LARGE
 }
 
 /// Make the copy that `read` would keep, unless there is one.
@@ -192,7 +192,7 @@ pub(crate) fn prepare(file: &Path, size: Size, kept: &Path) {
     // Its size is at the start of the file, so this is quick.
     let whole = reader(file).and_then(|file| file.into_dimensions().ok());
     if !copy.exists()
-        && whole.is_some_and(|whole| large(whole, size))
+        && whole.is_some_and(large)
         && let Some(picture) = open(file)
     {
         // It can still be made when it is needed.
@@ -254,7 +254,7 @@ mod tests {
     fn a_picture_is_cut_to_size_and_a_copy_is_kept() {
         let folder = folder("pictures");
         let (red, broken) = (folder.join("red.png"), folder.join("broken.png"));
-        RgbImage::from_pixel(300, 100, image::Rgb([200, 0, 0]))
+        RgbImage::from_pixel(2400, 900, image::Rgb([200, 0, 0]))
             .save(&red)
             .unwrap();
         fs::write(&broken, "not a picture").unwrap();
@@ -279,7 +279,7 @@ mod tests {
     fn a_copy_made_ahead_is_the_one_used_and_is_made_once() {
         let folder = folder("ahead");
         let (red, kept) = (folder.join("red.png"), folder.join("kept"));
-        RgbImage::from_pixel(300, 100, image::Rgb([200, 0, 0]))
+        RgbImage::from_pixel(2400, 900, image::Rgb([200, 0, 0]))
             .save(&red)
             .unwrap();
         prepare(&folder.join("nothing.png"), (64, 36), &kept);
@@ -297,7 +297,7 @@ mod tests {
 
         // One that is small already needs no copy.
         let small = folder.join("small.png");
-        RgbImage::new(100, 60).save(&small).unwrap();
+        RgbImage::new(1536, 950).save(&small).unwrap();
         prepare(&small, (64, 36), &kept);
         assert_eq!(
             read(&small, (64, 36), Some(&kept)).unwrap().dimensions(),
