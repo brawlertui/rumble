@@ -19,6 +19,7 @@ The one plan for Rumble. A decision, a piece of code, and a check are recorded s
 - [x] Panel meters that follow the panel width, including an unavailable reading
 - [x] A picture chooser over the desktop, and `prepare` for picture copies
 - [x] A window that shows a compact Gristle page
+- [x] A standalone HUD runner that shows one panel until it is dismissed
 - [x] Current dependency on Gristle, including when Gristle's terminal feature is off
 
 Not implemented yet: a Rumble window whose layout does not go through Gristle's page model, and a Rumble build that does not depend on Gristle.
@@ -29,9 +30,13 @@ Checked on 27 December 2026 in this checkout, with `rustc 1.100.1`:
 
 - [x] `cargo fmt --check`
 - [x] `cargo clippy --all-targets -- -D warnings`
-- [x] `cargo test`: 42 tests passed
+- [x] `cargo test`: 55 tests passed
+- [x] `cargo build --examples`
+- [x] HUD panel drawing at 100%, 125%, 150%, 160% and 200%
+- [x] Short, wide ordinary-window padding keeps the theme window background when the panel is scrolled, including 125%, 150% and 160%
+- [x] Live Hyprland 0.57.2 checks for the HUD overlay, top-right placement clear of the bar, hover, inside click, Escape, click-outside, updates, unavailable readings, and the ordinary-window fallback
 
-Not verified in that check: live compositor behaviour, every Wayland desktop, or measured speed and memory use.
+Not verified: Niri, GNOME, a desktop without layer shell, more than one monitor, or measured speed and memory use.
 
 ## Version 0.1: Bars, pop-ups and pictures
 
@@ -41,12 +46,13 @@ Existing work, kept while windows are built.
 - [ ] Themes that change while a surface is running
 - [ ] Saved-picture checks where they help
 
-## Early slice: panel meters for a HUD
+## Early slice: panel meters and a HUD runner
 
-This is a bounded first step towards graphical HUD surfaces. Ordinary native windows remain a core priority.
+This is a bounded step towards graphical HUD surfaces. Ordinary native windows remain a core priority.
 
 - [x] Meters that use the panel width, or a chosen width, and stay inside the panel
 - [x] Unavailable, zero, invalid and out-of-range meter readings
+- [x] A standalone `rumble::hud` runner, with an overlay and an ordinary-window fallback
 
 ## Version 0.2: Ordinary native windows
 
@@ -63,11 +69,11 @@ This is a bounded first step towards graphical HUD surfaces. Ordinary native win
 
 A small overlay or fallback window for a short glance. The app supplies the figures. Rumble does not collect system data.
 
-- [x] Panel meters ready for a sample HUD, with made-up figures still to come
-- [ ] A sample panel with made-up figures: time, battery, processor, memory and connection
-- [ ] Open, update, dismiss, and leave the previous window as it was
-- [ ] A normal window when the desktop cannot show an overlay
-- [ ] No extra work while the panel is closed
+- [x] Panel meters ready for a sample HUD
+- [x] A sample panel with made-up figures: time, battery, processor, memory and connection
+- [x] Open, update and dismiss. Keyboard focus is released by closing the surface; putting it back on the previous window is left to the compositor
+- [x] A normal window when the desktop cannot show an overlay, or when a window is asked for
+- [x] No extra work while the panel is closed
 
 ## Version 0.4: More shell pieces
 
