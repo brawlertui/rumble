@@ -1,21 +1,21 @@
 //! Pictures from files, read in the background and cut to size.
 //!
 //! A large photograph takes a moment to read, so a small copy can be kept for next time.
-use image::{
-    DynamicImage, RgbImage,
-    codecs::jpeg::JpegEncoder,
-    imageops::{self, FilterType},
-};
+use image::{DynamicImage, ImageReader, RgbImage, codecs::jpeg::JpegEncoder, imageops};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, mpsc},
     thread,
 };
+
+/// A copy is kept of a picture with this many times the dots that are needed. A smaller one is as
+/// quick to read as its copy would be.
+const LARGE: u32 = 4;
 
 /// How many files are read at once. Each can need a hundred megabytes while it is.
 const READERS: usize = 2;
@@ -171,12 +171,17 @@ fn read(file: &Path, size: Size, kept: Option<&Path>) -> Option<RgbImage> {
     {
         return Some(picture.into_rgb8());
     }
-    let picture = fill(file, size)?;
-    if let Some(copy) = copy {
+    let whole = open(file)?.into_rgb8();
+    let picture = cut(&whole, size);
+    if let Some(copy) = copy.filter(|_| large(whole.dimensions(), size)) {
         // Only to save time, so it doesn't matter if it can't be kept.
         let _ = keep(&copy, &picture);
     }
     Some(picture)
+}
+
+fn large(whole: Size, size: Size) -> bool {
+    whole.0 * whole.1 >= LARGE * size.0 * size.1
 }
 
 /// Make the copy that `read` would keep, unless there is one.
@@ -184,24 +189,24 @@ pub(crate) fn prepare(file: &Path, size: Size, kept: &Path) {
     let Some(copy) = name(file, size).map(|name| kept.join(name)) else {
         return;
     };
+    // Its size is at the start of the file, so this is quick.
+    let whole = reader(file).and_then(|file| file.into_dimensions().ok());
     if !copy.exists()
-        && let Some(picture) = fill(file, size)
+        && whole.is_some_and(|whole| large(whole, size))
+        && let Some(picture) = open(file)
     {
         // It can still be made when it is needed.
-        let _ = keep(&copy, &picture);
+        let _ = keep(&copy, &cut(&picture.into_rgb8(), size));
     }
 }
 
-fn fill(file: &Path, size: Size) -> Option<RgbImage> {
-    let whole = open(file)?;
-    let cut = whole.resize_to_fill(size.0.max(1), size.1.max(1), FilterType::Triangle);
-    Some(cut.into_rgb8())
+/// What is in the file counts, and not what its name ends with.
+fn reader(file: &Path) -> Option<ImageReader<BufReader<fs::File>>> {
+    ImageReader::open(file).ok()?.with_guessed_format().ok()
 }
 
-/// What is in the file counts, and not what its name ends with.
 fn open(file: &Path) -> Option<DynamicImage> {
-    let reader = image::ImageReader::open(file).ok()?;
-    reader.with_guessed_format().ok()?.decode().ok()
+    reader(file)?.decode().ok()
 }
 
 /// A name that changes when the file does.
@@ -288,6 +293,16 @@ mod tests {
         prepare(&red, (64, 36), &kept);
         let used = read(&red, (64, 36), Some(&kept)).unwrap();
         assert!(used.get_pixel(32, 18)[2] > 190);
+        assert_eq!(fs::read_dir(&kept).unwrap().count(), 1);
+
+        // One that is small already needs no copy.
+        let small = folder.join("small.png");
+        RgbImage::new(100, 60).save(&small).unwrap();
+        prepare(&small, (64, 36), &kept);
+        assert_eq!(
+            read(&small, (64, 36), Some(&kept)).unwrap().dimensions(),
+            (64, 36)
+        );
         assert_eq!(fs::read_dir(&kept).unwrap().count(), 1);
         fs::remove_dir_all(&folder).unwrap();
     }
