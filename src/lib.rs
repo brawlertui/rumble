@@ -1,4 +1,9 @@
-//! Rumble shows Gristle's parts on the desktop, with no terminal.
+//! Rumble is a native graphical interface toolkit for Wayland desktops.
+//!
+//! It currently draws bars, pop-ups, a picture chooser and a standalone HUD.
+//! A window can show a compact Gristle page. Ordinary native windows, with
+//! Rumble's own layout, are not implemented yet. Rumble currently depends on
+//! Gristle.
 #[cfg(test)]
 extern crate self as rumble;
 
