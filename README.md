@@ -1,20 +1,22 @@
 # Rumble
 
-An interface toolkit for fast desktop apps, bars and pop-ups.
+A native graphical interface toolkit for Wayland desktops.
 
-**Status: just begun.** A bar and a pop-up work, but anything can still change. What comes next is in the [roadmap](ROADMAP.md).
+**Status: just begun.** A bar, a pop-up and a picture chooser work. A window can show a compact Gristle page. Anything can still change. What comes next is in the [roadmap](ROADMAP.md).
 
-- **Quick to open.** Small and light on memory
-- **Sharp at any size.** Text and icons stay crisp on every screen
-- **Mouse and keyboard.** Both work everywhere
-- **Bars and pop-ups first.** They work now, and app windows come later
-- **Pictures to choose from.** `carousel` shows them over the desktop, for themes or wallpapers. `prepare` gets them ready ahead of time
+- **Wayland.** Built for Linux desktops that use Wayland
+- **Bars and pop-ups.** A bar can sit on each screen, with a pop-up panel
+- **Pictures to choose from.** `carousel` shows them over the desktop. `prepare` gets them ready ahead of time
+- **Text and icons.** Drawn for the current screen scale
+- **Mouse and keyboard.** Used by the current examples
 
-Rumble shares its controls with [Gristle](https://github.com/jupitermission/gristle), so an app can look the same in a terminal or a window.
+Rumble currently depends on [Gristle](https://github.com/jupitermission/gristle) for themes, input types and the compact page window. The intended architecture is that a Rumble app can be built without Gristle. That independence is not implemented yet.
+
+Ordinary native windows, with Rumble's own layout, are the next foundational milestone. The current bars, pop-ups and carousel stay.
 
 ## Try it
 
-It needs Rust, the JetBrains Mono font, and a Wayland desktop that allows bars, such as Niri, Hyprland or KDE. GNOME doesn't.
+It needs Rust, the JetBrains Mono font, and a Wayland desktop. Bars need a compositor that allows them, such as Niri, Hyprland or KDE. GNOME does not allow those bars.
 
 ```
 git clone https://github.com/jupitermission/rumble
@@ -23,6 +25,12 @@ cargo run --example bar
 ```
 
 Click an icon or the clock to open its panel. Tab moves to the next one, and Esc closes it. Ctrl+C in the terminal stops the bar.
+
+A compact Gristle page in a window:
+
+```
+cargo run --example sound
+```
 
 ## Thanks
 
