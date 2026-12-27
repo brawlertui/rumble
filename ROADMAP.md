@@ -16,6 +16,7 @@ The one plan for Rumble. A decision, a piece of code, and a check are recorded s
 - [x] A bar on each screen, restored when a screen is unplugged or sleeps
 - [x] A pop-up that closes with Esc or a click outside
 - [x] Pixel panels with text, sliders, charts and a calendar
+- [x] Panel meters that follow the panel width, including an unavailable reading
 - [x] A picture chooser over the desktop, and `prepare` for picture copies
 - [x] A window that shows a compact Gristle page
 - [x] Current dependency on Gristle, including when Gristle's terminal feature is off
@@ -28,7 +29,7 @@ Checked on 27 December 2026 in this checkout, with `rustc 1.100.1`:
 
 - [x] `cargo fmt --check`
 - [x] `cargo clippy --all-targets -- -D warnings`
-- [x] `cargo test`: 32 tests passed
+- [x] `cargo test`: 40 tests passed
 
 Not verified in that check: live compositor behaviour, every Wayland desktop, or measured speed and memory use.
 
@@ -39,6 +40,13 @@ Existing work, kept while windows are built.
 - [ ] Text and icon drawing checked at 100%, 125%, 150% and 200% in live use
 - [ ] Themes that change while a surface is running
 - [ ] Saved-picture checks where they help
+
+## Early slice: panel meters for a HUD
+
+This is a bounded first step towards graphical HUD surfaces. Ordinary native windows remain a core priority.
+
+- [x] Meters that use the panel width, or a chosen width, and stay inside the panel
+- [x] Unavailable, zero, invalid and out-of-range meter readings
 
 ## Version 0.2: Ordinary native windows
 
@@ -55,6 +63,7 @@ Existing work, kept while windows are built.
 
 A small overlay or fallback window for a short glance. The app supplies the figures. Rumble does not collect system data.
 
+- [x] Panel meters ready for a sample HUD, with made-up figures still to come
 - [ ] A sample panel with made-up figures: time, battery, processor, memory and connection
 - [ ] Open, update, dismiss, and leave the previous window as it was
 - [ ] A normal window when the desktop cannot show an overlay

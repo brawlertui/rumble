@@ -14,7 +14,9 @@ pub use carousel::{Choice, carousel, prepare};
 pub use desktop::run;
 pub use look::{Area, Hud, Look, Pen, Plain};
 pub use paint::{Canvas, Cells, Painter, icon};
-pub use panel::{Act, Bar, Chart, Day, Fact, Item, Meter, Month, Panel, Row, Size, Week};
+pub use panel::{
+    Act, Bar, Chart, Day, Fact, Item, MONTH_GRID, Meter, Month, Panel, Row, Size, Week,
+};
 use std::time::Duration;
 pub use window::window;
 

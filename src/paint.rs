@@ -356,19 +356,43 @@ impl Painter {
         self.words(&words, Size::Huge, t.text, s, at, Some(to));
     }
 
-    /// As wide as a month, so that it can sit over one.
-    fn meter(&mut self, meter: &Meter, x: f32, y: f32, t: &Theme, s: f32, to: &mut Canvas) {
+    /// A meter as wide as the panel allows, or as wide as the meter asks.
+    fn meter(&mut self, panel: &Panel, meter: &Meter, y: f32, t: &Theme, s: f32, to: &mut Canvas) {
         let real = |n: f32| (n * s).round() as u32;
+        let (x, span) = panel.meter_span(meter);
+        let name = self.fit(&meter.name, Size::Small, s, span);
+        let note = self.fit(&meter.note, Size::Small, s, span);
         let at = (x, y, METER);
-        let name = self.words(&meter.name, Size::Small, t.quiet, s, at, Some(to));
-        let note = self.words(&meter.note, Size::Small, t.text, s, at, None);
-        let at = (x + GRID - note, y, METER);
-        self.words(&meter.note, Size::Small, t.text, s, at, Some(to));
-        let (left, long) = (x + name + 12., GRID - name - note - 24.);
+        let name_wide = self.words(&name, Size::Small, t.quiet, s, at, Some(to));
+        let note_wide = self.words(&note, Size::Small, t.text, s, at, None);
+        let at = (x + span - note_wide, y, METER);
+        self.words(&note, Size::Small, t.text, s, at, Some(to));
+        let left = x + name_wide + 12.;
+        let long = (span - name_wide - note_wide - 24.).max(0.);
+        if long <= 0. {
+            return;
+        }
         let (top, high) = (real(y + METER / 2. - 3.), real(6.));
-        for (part, c) in [(1., t.edge), (meter.level.clamp(0., 1.), t.accent)] {
+        let track = match meter.fill() {
+            Some(_) => t.edge,
+            None => t.quiet,
+        };
+        to.block(
+            real(left),
+            top,
+            real(left + long).saturating_sub(real(left)),
+            high,
+            rgb(track, track),
+        );
+        if let Some(part) = meter.fill() {
             let end = real(left + long * part);
-            to.block(real(left), top, end - real(left), high, rgb(c, c));
+            to.block(
+                real(left),
+                top,
+                end.saturating_sub(real(left)),
+                high,
+                rgb(t.accent, t.accent),
+            );
         }
     }
 
@@ -598,7 +622,7 @@ impl Painter {
                     continue;
                 }
                 Item::Meter(meter) => {
-                    self.meter(meter, panel.grid(), y, t, scale, to);
+                    self.meter(panel, meter, y, t, scale, to);
                     continue;
                 }
                 Item::Month(month) => {
@@ -1035,5 +1059,216 @@ mod tests {
     /// A column with nothing written in it.
     fn margin(scale: f32) -> u32 {
         (SIDE / 2. * scale) as u32
+    }
+
+    fn meter_panel(width: f32, meter: crate::Meter) -> Panel {
+        Panel {
+            title: "Status".into(),
+            start: 0,
+            width,
+            middle: false,
+            items: vec![Item::Meter(meter)],
+        }
+    }
+
+    fn draw_meter(panel: &Panel, scale: f32) -> (u32, u32, Vec<u8>) {
+        let (w, h) = panel.size();
+        let width = (w * scale).round() as u32;
+        let height = (h * scale).round() as u32;
+        let mut bytes = vec![0; (width * height * 4) as usize];
+        let mut to = Canvas {
+            bytes: &mut bytes,
+            width,
+            height,
+        };
+        Painter::new("monospace", 14., &[]).panel(
+            panel,
+            (0, 0.),
+            &Theme::default(),
+            scale,
+            &mut to,
+        );
+        (width, height, bytes)
+    }
+
+    fn colour_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
+        let at = ((y * width + x) * 4) as usize;
+        [bytes[at + 2], bytes[at + 1], bytes[at]]
+    }
+
+    fn meter_row(panel: &Panel, scale: f32) -> u32 {
+        let y = panel.places().next().unwrap().0 + crate::panel::METER / 2.;
+        (y * scale).round() as u32
+    }
+
+    fn meter_of(panel: &Panel) -> &crate::Meter {
+        match &panel.items[0] {
+            Item::Meter(meter) => meter,
+            _ => unreachable!(),
+        }
+    }
+
+    fn inner(x: u32, width: u32, scale: f32) -> bool {
+        let thin = ((crate::panel::EDGE * scale).round() as u32).max(1);
+        x >= thin && x + thin < width
+    }
+
+    #[test]
+    fn meters_stay_inside_narrow_and_wide_panels() {
+        let theme = Theme::default();
+        let edge = rgb(theme.edge, theme.edge);
+        let accent = rgb(theme.accent, theme.accent);
+        for width in [200., 360., 800.] {
+            let panel = meter_panel(
+                width,
+                crate::Meter {
+                    name: "CPU".into(),
+                    note: "40%".into(),
+                    level: Some(0.4),
+                    wide: None,
+                },
+            );
+            for scale in [1., 1.25, 1.5, 2.] {
+                let (canvas, height, bytes) = draw_meter(&panel, scale);
+                let y = meter_row(&panel, scale).min(height - 1);
+                let (left, span) = panel.meter_span(meter_of(&panel));
+                let from = (left * scale).round() as u32;
+                let to = ((left + span) * scale).round() as u32;
+                let track = |x: u32| {
+                    let c = colour_at(&bytes, canvas, x, y);
+                    c == edge || c == accent
+                };
+                assert!(
+                    (0..from)
+                        .filter(|&x| inner(x, canvas, scale))
+                        .all(|x| !track(x)),
+                    "meter ink left of the span at {width} {scale}"
+                );
+                assert!(
+                    (to.min(canvas)..canvas)
+                        .filter(|&x| inner(x, canvas, scale))
+                        .all(|x| !track(x)),
+                    "meter ink right of the span at {width} {scale}"
+                );
+                assert!(
+                    (from..to.min(canvas)).any(|x| colour_at(&bytes, canvas, x, y) == accent),
+                    "a known reading fills some of the track at {width} {scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_calendar_meter_is_drawn_over_the_month() {
+        let panel = meter_panel(
+            560.,
+            crate::Meter {
+                name: "2026".into(),
+                note: "99%".into(),
+                level: Some(0.99),
+                wide: Some(crate::MONTH_GRID),
+            },
+        );
+        let (left, wide) = panel.meter_span(meter_of(&panel));
+        assert_eq!((left, wide), (panel.grid(), crate::MONTH_GRID));
+        let (canvas, height, bytes) = draw_meter(&panel, 1.);
+        let y = meter_row(&panel, 1.).min(height - 1);
+        let accent = rgb(Theme::default().accent, Theme::default().accent);
+        let from = left.round() as u32;
+        let to = (left + wide).round() as u32;
+        assert!((from..to).any(|x| colour_at(&bytes, canvas, x, y) == accent));
+        assert!(
+            (0..from)
+                .filter(|&x| inner(x, canvas, 1.))
+                .all(|x| colour_at(&bytes, canvas, x, y) != accent)
+        );
+        assert!(
+            (to..canvas)
+                .filter(|&x| inner(x, canvas, 1.))
+                .all(|x| colour_at(&bytes, canvas, x, y) != accent)
+        );
+    }
+
+    #[test]
+    fn zero_and_unavailable_meters_look_different() {
+        let known = |level: Option<f32>| {
+            meter_panel(
+                360.,
+                crate::Meter {
+                    name: "RAM".into(),
+                    note: if level.is_some() {
+                        "0%".into()
+                    } else {
+                        "—".into()
+                    },
+                    level,
+                    wide: None,
+                },
+            )
+        };
+        let theme = Theme::default();
+        let edge = rgb(theme.edge, theme.edge);
+        let quiet = rgb(theme.quiet, theme.quiet);
+        let accent = rgb(theme.accent, theme.accent);
+        let zero = known(Some(0.));
+        let missing = known(None);
+        let (width, height, zero_bytes) = draw_meter(&zero, 1.);
+        let (_, _, missing_bytes) = draw_meter(&missing, 1.);
+        let y = meter_row(&zero, 1.).min(height - 1);
+        let (left, span) = zero.meter_span(meter_of(&zero));
+        let mid = (left + span / 2.).round() as u32;
+        assert_eq!(colour_at(&zero_bytes, width, mid, y), edge, "zero is empty");
+        assert_eq!(
+            colour_at(&missing_bytes, width, mid, y),
+            quiet,
+            "unavailable is quiet"
+        );
+        assert_ne!(colour_at(&zero_bytes, width, mid, y), accent);
+        assert_ne!(zero_bytes, missing_bytes);
+    }
+
+    #[test]
+    fn invalid_and_out_of_range_meters_stay_on_the_track() {
+        let theme = Theme::default();
+        let accent = rgb(theme.accent, theme.accent);
+        let quiet = rgb(theme.quiet, theme.quiet);
+        let edge = rgb(theme.edge, theme.edge);
+        for (level, filled) in [
+            (Some(f32::NAN), false),
+            (Some(f32::INFINITY), false),
+            (Some(-2.), false),
+            (Some(4.), true),
+        ] {
+            let panel = meter_panel(
+                320.,
+                crate::Meter {
+                    name: "Disk".into(),
+                    note: "n".into(),
+                    level,
+                    wide: Some(180.),
+                },
+            );
+            let (width, height, bytes) = draw_meter(&panel, 1.);
+            let y = meter_row(&panel, 1.).min(height - 1);
+            let (left, span) = panel.meter_span(meter_of(&panel));
+            let from = left.round() as u32;
+            let to = (left + span).round() as u32;
+            let ink: Vec<_> = (0..width)
+                .filter(|&x| inner(x, width, 1.))
+                .filter(|&x| {
+                    let c = colour_at(&bytes, width, x, y);
+                    c == accent || c == quiet || c == edge
+                })
+                .collect();
+            assert!(ink.iter().all(|&x| x >= from && x < to), "{level:?}");
+            let mid = (left + span / 2.).round() as u32;
+            if filled {
+                assert_eq!(colour_at(&bytes, width, mid, y), accent, "{level:?}");
+            } else if level.is_some_and(|n| !n.is_finite()) {
+                assert_eq!(colour_at(&bytes, width, mid, y), quiet, "{level:?}");
+            } else {
+                assert_eq!(colour_at(&bytes, width, mid, y), edge, "{level:?}");
+            }
+        }
     }
 }

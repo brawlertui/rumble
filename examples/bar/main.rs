@@ -5,8 +5,8 @@
 use chrono::{Datelike, Local, Months, NaiveDate, TimeDelta};
 use gristle::{Buffer, Memory, Rect, Style, Theme, Ui, frame};
 use rumble::{
-    Act, App, BAR, Canvas, Chart, Day, Fact, Item, Meter, Month, Painter, Panel, Row, Week, hover,
-    icon,
+    Act, App, BAR, Canvas, Chart, Day, Fact, Item, MONTH_GRID, Meter, Month, Painter, Panel, Row,
+    Week, hover, icon,
 };
 use std::time::Duration;
 
@@ -487,7 +487,8 @@ impl Bar {
             Item::Meter(Meter {
                 name: today.year().to_string(),
                 note: format!("{:.0}%", gone * 100.),
-                level: gone,
+                level: Some(gone),
+                wide: Some(MONTH_GRID),
             }),
             Item::Month(Box::new(Month {
                 title: month.format("%B %Y").to_string(),

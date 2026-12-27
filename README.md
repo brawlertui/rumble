@@ -12,7 +12,9 @@ A native graphical interface toolkit for Wayland desktops.
 
 Rumble currently depends on [Gristle](https://github.com/jupitermission/gristle) for themes, input types and the compact page window. The intended architecture is that a Rumble app can be built without Gristle. That independence is not implemented yet.
 
-Ordinary native windows, with Rumble's own layout, are the next foundational milestone. The current bars, pop-ups and carousel stay.
+Ordinary native windows, with Rumble's own layout, remain a core milestone. The current bars, pop-ups and carousel stay.
+
+A panel meter is a thin bar that cannot be moved. `Meter.level` is `Option<f32>`: `Some` is a reading from 0 to 1, and `None` means the reading is unavailable. Zero is a known empty reading. `Meter.wide` sets the meter width in pixels; leave it out to fill the panel. A meter that sits over a calendar uses `MONTH_GRID`. This is a public API change from the earlier `level: f32` field.
 
 ## Try it
 
