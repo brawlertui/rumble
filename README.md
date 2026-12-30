@@ -10,7 +10,7 @@ A native graphical interface toolkit for Wayland desktops.
 - **Text and icons.** Drawn for the current screen scale
 - **Mouse and keyboard.** Used by the current examples
 
-Rumble currently depends on [Gristle](https://github.com/jupitermission/gristle) for themes, input types and the compact page window. The intended architecture is that a Rumble app can be built without Gristle. That independence is not implemented yet.
+Rumble currently depends on [Gristle](https://github.com/jupitermission/gristle) for themes, input types and the compact page window. The intended architecture is a standalone pixel-based Wayland toolkit with no required Gristle, Bruiser or Brawl dependency. Gristle is frozen legacy work; removing the dependency requires a separate migration preserving existing HUD and picker consumers. That independence is not implemented yet. Develop further capabilities when real requirements justify them.
 
 Ordinary native windows, with Rumble's own layout, remain a core milestone. The current bars, pop-ups and carousel stay.
 
