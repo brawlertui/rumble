@@ -85,7 +85,7 @@ A small overlay or fallback window for a short glance. The app supplies the figu
 
 ## Later
 
-- [ ] Replace the frozen Gristle dependency through a separate reviewed migration; preserve existing consumers and test standalone operation
+- [ ] Replace the retired Gristle dependency through a separate reviewed migration; preserve existing consumers and test standalone operation
 - [ ] Other platforms, only after Wayland work is solid
 
 ## Not planned
