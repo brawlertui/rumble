@@ -36,7 +36,7 @@ Wayland does not let a client put keyboard focus back on the previous window, pr
 
 ## Try it
 
-It needs Rust, the JetBrains Mono font, and a Wayland desktop. Bars need a compositor that allows them, such as Niri, Hyprland or KDE. GNOME does not allow those bars.
+It needs a recent version of Rust, the JetBrains Mono font, and a Wayland desktop. It is tested with Rust 1.100.1. No minimum version is declared; the locked dependencies ask for at least 1.89. Bars need a compositor that allows them, such as Niri, Hyprland or KDE. GNOME does not allow those bars.
 
 ```
 git clone https://github.com/jupitermission/rumble
