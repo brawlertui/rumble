@@ -12,7 +12,7 @@ Rumble is a native graphical interface toolkit for Wayland desktops, written in 
 - Keep the current bars, pop-ups, carousel and HUD runner while windows are built.
 - Rumble currently depends on Gristle for themes, input types and the compact page window. That dependency stays until an approved migration replaces it.
 - A Rumble app cannot yet be built without Gristle. Do not document that independence as finished.
-- Showing a Gristle page remains an optional path.
+- Preserve the legacy Gristle page path until an approved migration replaces it. Rumble owns pixel layout and must not require a Bruiser character grid or Brawl. Develop new capabilities in response to concrete needs.
 - Rumble does not collect operating-system metrics. The app supplies the figures.
 - Do not claim measured speed or memory use, or support for every Wayland desktop, until those checks exist.
 

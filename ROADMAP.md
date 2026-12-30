@@ -8,7 +8,8 @@ The one plan for Rumble. A decision, a piece of code, and a check are recorded s
 - [x] Panels are laid out in pixels, not held to a grid of letters
 - [x] Ordinary native windows are a foundational milestone
 - [x] Bars, pop-ups and the carousel stay
-- [x] Showing a Gristle page remains an optional path
+- [x] Existing Gristle page path remains available until approved migration
+- [x] Requirements-driven development; own pixel layout and types, without a required Bruiser/Brawl dependency
 - [ ] A Rumble app can be built without Gristle
 
 ## Implemented functionality
@@ -84,7 +85,7 @@ A small overlay or fallback window for a short glance. The app supplies the figu
 
 ## Later
 
-- [ ] A released Gristle, if the optional page path still needs it
+- [ ] Replace the frozen Gristle dependency through a separate reviewed migration; preserve existing consumers and test standalone operation
 - [ ] Other platforms, only after Wayland work is solid
 
 ## Not planned
