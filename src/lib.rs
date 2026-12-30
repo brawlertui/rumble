@@ -1,4 +1,4 @@
-//! Rumble is a native graphical interface toolkit for Wayland desktops.
+//! Rumble is a pixel graphics toolkit for Wayland.
 //!
 //! It currently draws bars, pop-ups, a picture chooser and a standalone HUD.
 //! A window can show a compact Gristle page. Ordinary native windows, with

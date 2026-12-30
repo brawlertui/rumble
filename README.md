@@ -1,6 +1,6 @@
 # Rumble
 
-A native graphical interface toolkit for Wayland desktops. Rumble is part of Brawler, Jupiter Mission's modular Rust toolkit.
+A pixel graphics toolkit for Wayland. Rumble is part of Brawler, Jupiter Mission's modular Rust toolkit.
 
 **Status: just begun.** A bar, a pop-up, a picture chooser and a standalone HUD runner work. A window can show a compact Gristle page. Anything can still change. What comes next is in the [roadmap](ROADMAP.md).
 

@@ -2,7 +2,7 @@
 name = "rumble"
 version = "0.0.0"
 edition = "2024"
-description = "A native graphical interface toolkit for Wayland desktops"
+description = "A pixel graphics toolkit for Wayland"
 repository = "https://github.com/jupitermission/rumble"
 license = "MIT"
 publish = false

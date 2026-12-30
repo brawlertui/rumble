@@ -5,7 +5,7 @@ GitHub is the engineering source of truth for this repository.
 
 ## This product
 
-Rumble is a native graphical interface toolkit for Wayland desktops, written in Rust.
+Rumble is a pixel graphics toolkit for Wayland, written in Rust.
 
 - Implemented now: bars, pop-ups, a picture chooser, a window that shows a compact Gristle page, and a standalone HUD runner.
 - Ordinary native windows, with Rumble's own layout, remain the next core engineering milestone.

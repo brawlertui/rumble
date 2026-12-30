@@ -2,7 +2,7 @@
 
 Thank you for helping with Rumble.
 
-Rumble is a native graphical interface toolkit for Wayland desktops. It is useful on its own. Combining it with other Jupiter Mission products is optional.
+Rumble is a pixel graphics toolkit for Wayland. It is useful on its own. Combining it with other Jupiter Mission products is optional.
 
 ## How to contribute
 
