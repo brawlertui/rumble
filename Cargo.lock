@@ -686,7 +686,7 @@ dependencies = [
 [[package]]
 name = "gristle"
 version = "0.0.0"
-source = "git+https://github.com/jupitermission/gristle?rev=1f0740d8f15fbec05ff87b6d9c6c710f7cd8c601#1f0740d8f15fbec05ff87b6d9c6c710f7cd8c601"
+source = "git+https://github.com/brawlertui/gristle?rev=1f0740d8f15fbec05ff87b6d9c6c710f7cd8c601#1f0740d8f15fbec05ff87b6d9c6c710f7cd8c601"
 dependencies = [
  "ratatui",
  "unicode-segmentation",

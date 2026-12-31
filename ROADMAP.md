@@ -37,6 +37,12 @@ Checked on 27 December 2026 in this checkout, with `rustc 1.100.1`:
 - [x] Short, wide ordinary-window padding keeps the theme window background when the panel is scrolled, including 125%, 150% and 160%
 - [x] Live Hyprland 0.57.2 checks for the HUD overlay, top-right placement clear of the bar, hover, inside click, Escape, click-outside, updates, unavailable readings, and the ordinary-window fallback
 
+Checked again on 31 December 2026, on Arch Linux with `rustc 1.100.1`: formatting, Clippy and the builds pass, but **one of the 55 tests fails**. `paint::tests::a_narrow_meter_keeps_the_note_before_the_name` cannot find the text it draws ("short note", `src/paint.rs`).
+
+- The same test fails on untouched `main`, `29751b0`, so the change to BrawlerTUI's name and addresses did not cause it.
+- The laptop has moved to Arch Linux since the earlier check. A difference in fonts is a possible cause, and has not been confirmed.
+- [ ] Find the cause and correct it, as a separate task. The test, the drawing code and the dependencies are unchanged until then
+
 Not verified: Niri, GNOME, a desktop without layer shell, more than one monitor, or measured speed and memory use.
 
 ## Version 0.1: Bars, pop-ups and pictures
@@ -82,6 +88,20 @@ A small overlay or fallback window for a short glance. The app supplies the figu
 - [ ] Menus, and icons from other apps
 - [ ] Screen reader support
 - [ ] Drag and drop
+
+## Future direction: terminal graphics
+
+Set by Finn on 31 December 2026: pixel graphics, animation and visualisation for terminal applications, in any style, from one colour to full colour.
+
+**Nothing here is implemented or designed.** Rumble today is a Wayland toolkit, and everything listed under "Implemented functionality" stays. The plans above are unchanged until the review says otherwise.
+
+- [ ] An architectural review, approved by Finn before any code. It must settle:
+  - whether the Wayland code stays beside the terminal work or becomes a separate part
+  - how to draw in a terminal: characters such as half blocks and braille, image protocols, or both, and what happens where a terminal supports less
+  - how Rumble works with Bruiser, without either requiring the other
+  - what belongs in Rumble, and what in Brawl
+  - how animation is timed, paused and switched off
+  - how this fits with the migration away from Gristle
 
 ## Later
 
