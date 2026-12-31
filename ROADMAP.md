@@ -89,6 +89,20 @@ A small overlay or fallback window for a short glance. The app supplies the figu
 - [ ] Screen reader support
 - [ ] Drag and drop
 
+## Future direction: terminal graphics
+
+Set by Finn on 31 December 2026: pixel graphics, animation and visualisation for terminal applications, in any style, from one colour to full colour.
+
+**Nothing here is implemented or designed.** Rumble today is a Wayland toolkit, and everything listed under "Implemented functionality" stays. The plans above are unchanged until the review says otherwise.
+
+- [ ] An architectural review, approved by Finn before any code. It must settle:
+  - whether the Wayland code stays beside the terminal work or becomes a separate part
+  - how to draw in a terminal: characters such as half blocks and braille, image protocols, or both, and what happens where a terminal supports less
+  - how Rumble works with Bruiser, without either requiring the other
+  - what belongs in Rumble, and what in Brawl
+  - how animation is timed, paused and switched off
+  - how this fits with the migration away from Gristle
+
 ## Later
 
 - [ ] Replace the retired Gristle dependency through a separate reviewed migration; preserve existing consumers and test standalone operation

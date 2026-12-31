@@ -14,6 +14,8 @@ Rumble currently depends on [Gristle](https://github.com/brawlertui/gristle) for
 
 Ordinary native windows, with Rumble's own layout, remain a core milestone. The current bars, pop-ups and carousel stay.
 
+**Future direction:** pixel graphics, animation and visualisation for terminal applications. None of this is built: today Rumble draws only in Wayland windows, and cannot draw in a terminal. An [architectural review](ROADMAP.md#future-direction-terminal-graphics) comes first.
+
 A panel meter is a thin bar that cannot be moved. `Meter.level` is `Option<f32>`: `Some` is a reading from 0 to 1, and `None` means the reading is unavailable. Zero is a known empty reading, drawn as a solid empty track. An unavailable reading is drawn as a broken track. The caller must put the reading or status in `Meter.note`, such as `0%` or `Unavailable`; Rumble does not invent that text. When space is limited, the note is kept in preference to the name. `Meter.wide` sets the meter width in pixels; leave it out to fill the panel. A meter that sits over a calendar uses `MONTH_GRID`. This is a public API change from the earlier `level: f32` field.
 
 ## A HUD of your own
