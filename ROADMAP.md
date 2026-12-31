@@ -37,6 +37,12 @@ Checked on 27 December 2026 in this checkout, with `rustc 1.100.1`:
 - [x] Short, wide ordinary-window padding keeps the theme window background when the panel is scrolled, including 125%, 150% and 160%
 - [x] Live Hyprland 0.57.2 checks for the HUD overlay, top-right placement clear of the bar, hover, inside click, Escape, click-outside, updates, unavailable readings, and the ordinary-window fallback
 
+Checked again on 31 December 2026, on Arch Linux with `rustc 1.100.1`: formatting, Clippy and the builds pass, but **one of the 55 tests fails**. `paint::tests::a_narrow_meter_keeps_the_note_before_the_name` cannot find the text it draws ("short note", `src/paint.rs`).
+
+- The same test fails on untouched `main`, `29751b0`, so the change to BrawlerTUI's name and addresses did not cause it.
+- The laptop has moved to Arch Linux since the earlier check. A difference in fonts is a possible cause, and has not been confirmed.
+- [ ] Find the cause and correct it, as a separate task. The test, the drawing code and the dependencies are unchanged until then
+
 Not verified: Niri, GNOME, a desktop without layer shell, more than one monitor, or measured speed and memory use.
 
 ## Version 0.1: Bars, pop-ups and pictures

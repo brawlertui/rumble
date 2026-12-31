@@ -1,6 +1,6 @@
 # Rumble
 
-A pixel graphics toolkit for Wayland. Rumble is part of Brawler, Jupiter Mission's modular Rust toolkit.
+A pixel graphics toolkit for Wayland. Rumble is part of the core toolkit of [BrawlerTUI](https://github.com/brawlertui), a terminal-focused ecosystem.
 
 **Status: just begun.** A bar, a pop-up, a picture chooser and a standalone HUD runner work. A window can show a compact Gristle page. Anything can still change. What comes next is in the [roadmap](ROADMAP.md).
 
@@ -10,7 +10,7 @@ A pixel graphics toolkit for Wayland. Rumble is part of Brawler, Jupiter Mission
 - **Text and icons.** Drawn for the current screen scale
 - **Mouse and keyboard.** Used by the current examples
 
-Rumble currently depends on [Gristle](https://github.com/jupitermission/gristle) for themes, input types and the compact page window. The intended architecture is a standalone pixel-based Wayland toolkit with no required Gristle, Bruiser or Brawl dependency. Gristle is retired; removing the dependency requires a separate migration preserving existing HUD and picker consumers. That independence is not implemented yet. Develop further capabilities when real requirements justify them.
+Rumble currently depends on [Gristle](https://github.com/brawlertui/gristle) for themes, input types and the compact page window. The intended architecture is a standalone pixel-based Wayland toolkit with no required Gristle, Bruiser or Brawl dependency. Gristle is retired; removing the dependency requires a separate migration preserving existing HUD and picker consumers. That independence is not implemented yet. Develop further capabilities when real requirements justify them.
 
 Ordinary native windows, with Rumble's own layout, remain a core milestone. The current bars, pop-ups and carousel stay.
 
@@ -39,7 +39,7 @@ Wayland does not let a client put keyboard focus back on the previous window, pr
 It needs a recent version of Rust, the JetBrains Mono font, and a Wayland desktop. It is tested with Rust 1.100.1. No minimum version is declared; the locked dependencies ask for at least 1.89. Bars need a compositor that allows them, such as Niri, Hyprland or KDE. GNOME does not allow those bars.
 
 ```
-git clone https://github.com/jupitermission/rumble
+git clone https://github.com/brawlertui/rumble
 cd rumble
 cargo run --example bar
 ```
@@ -68,7 +68,7 @@ Built with [Smithay's client toolkit](https://github.com/Smithay/client-toolkit)
 
 The calendar's layout is based on the one in [Omarchy](https://github.com/omacom/omarchy).
 
-Part of [Jupiter Mission](https://github.com/jupitermission).
+Part of [BrawlerTUI](https://github.com/brawlertui).
 
 ## Licence
 
