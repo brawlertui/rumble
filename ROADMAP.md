@@ -40,8 +40,8 @@ Checked on 27 December 2026 in this checkout, with `rustc 1.100.1`:
 Checked again on 31 December 2026, on Arch Linux with `rustc 1.100.1`: formatting, Clippy and the builds pass, but **one of the 55 tests fails**. `paint::tests::a_narrow_meter_keeps_the_note_before_the_name` cannot find the text it draws ("short note", `src/paint.rs`).
 
 - The same test fails on untouched `main`, `29751b0`, so the change to BrawlerTUI's name and addresses did not cause it.
-- The laptop has moved to Arch Linux since the earlier check. A difference in fonts is a possible cause, and has not been confirmed.
-- [ ] Find the cause and correct it, as a separate task. The test, the drawing code and the dependencies are unchanged until then
+- **Cause, found on 1 January 2027:** the test looks for the exact text colour. The default font on Arch Linux, Noto Sans Mono, is too thin to reach that colour at normal size. Rumble draws the text correctly, so the fault is in the test.
+- [ ] Correct the test, as a separate task. The test, the drawing code and the dependencies are unchanged until then
 
 Not verified: Niri, GNOME, a desktop without layer shell, more than one monitor, or measured speed and memory use.
 
