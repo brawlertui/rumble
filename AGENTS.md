@@ -28,7 +28,7 @@ Rumble is a pixel graphics toolkit for Wayland, written in Rust.
 - Preserve approved product names, terminology, identity and scope.
 - Protect experimental branches, uncommitted work and existing test evidence.
 - Use persistent worktrees for substantial implementation.
-- Run engineering checks locally while GitHub Actions allowance is exhausted.
+- Run engineering checks locally. Do not add or trigger GitHub Actions unless Finn asks.
 - Distinguish implemented, verified, unverified and planned functionality.
 - Never present a planned feature as working.
 - Do not publish private handovers or retired strategic ideas as current direction.
